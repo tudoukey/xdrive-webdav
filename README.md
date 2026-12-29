@@ -59,6 +59,23 @@ sudo bash scripts/deploy.sh
 
 客户端：改 `config/client.json` 占位符（域名、账号密码、UUID、encryption），Xray 版本必须与服务端一致（SACK breaking）。
 
+## 旁路由一键安装
+
+OpenWrt 旁路由换设备一条命令装好整套（Xray 客户端 + LuCI 开关页 + 透明代理绕过）：
+
+```sh
+git clone https://github.com/tudoukey/xdrive-webdav && cd xdrive-webdav
+sh scripts/install-openwrt.sh
+```
+
+脚本幂等可重复跑：检测 xray 二进制、装文件到对应路径、生成 `/etc/xdrive-client.json`（已存在不覆盖；新生成的是占位模板，要填 template host/凭据/UUID/encryption）、chmod 600、服务开机自启、挂 firewall include。装完 LuCI「服务」栏多一项「Xray」开关页（无密码，局域网内可开关），socks 在 10808。xray 版本必须与服务端一致。
+
+绕过原理（与 OpenClash 等透明代理共存，不用互斥切换，也不依赖具体插件）：
+
+- outbound `sockopt.mark=22628`（0x5844，自有标记）+ `domainStrategy: ForceIP`；
+- `ip rule add fwmark 0x5844 lookup main priority 100`（v4+v6，持久化脚本 `/etc/xdrive-bypass.sh` 挂 firewall include）让带标记流量走主路由表，绕过 TUN/透明代理捕获；
+- DNS 漏点：只打 mark 不够，Go 解析器查域名不带标记，会被透明代理 DNS 劫持拿到假地址，带标记直连假地址就超时，表现为时通时不通。`ForceIP` 让 Xray 内部解析后以 IP 拨号，堵住这个漏点。冷启动首发可能超时，热连正常。
+
 ## 自动化
 
 GitHub Actions 全自动，成功静默、失败通知：
@@ -74,6 +91,7 @@ GitHub Actions 全自动，成功静默、失败通知：
 - `systemd/` 单元文件
 - `caddy/` 反代 + no-store 片段
 - `docs/` 兼容矩阵、域名清单
+- `openwrt/` 旁路由整套：cgi 开关页、LuCI menu/acl/view、procd init、绕过脚本、客户端占位模板
 
 ## 域名轮换（被封时）
 
