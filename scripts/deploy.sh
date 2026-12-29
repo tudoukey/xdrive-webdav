@@ -5,7 +5,7 @@ set -euo pipefail
 DIR=/opt/xdrive
 BACKUP=/root/backups/xdrive-latest
 mkdir -p "$DIR/store" "$BACKUP"
-[ -f "$DIR/server.json" ] && cp -a "$DIR/server.json" "$BACKUP/" || true
+for f in server.json webdav.py credentials.env; do [ -f "$DIR/$f" ] && cp -a "$DIR/$f" "$BACKUP/" || true; done
 
 if [ ! -f "$DIR/credentials.env" ]; then
   umask 077
@@ -19,7 +19,8 @@ fi
 chmod 600 "$DIR/credentials.env"
 install -m 755 "$(dirname "$0")/webdav.py" "$DIR/webdav.py"
 install -m 755 "$(dirname "$0")/clean-store.sh" "$DIR/clean-store.sh"
-cp "$(dirname "$0")/../systemd/"*.service "$(dirname "$0")/../systemd/"*.timer /etc/systemd/system/ 2>/dev/null || true
+cp "$(dirname "$0")/../systemd/"*.service "$(dirname "$0")/../systemd/"*.timer /etc/systemd/system/
+command -v xray >/dev/null || echo "WARN: xray not found in PATH; install Xray-core (same version both ends) before enabling xdrive-server"
 systemctl daemon-reload
 systemctl enable --now xdrive-webdav.service xdrive-clean.timer
 echo "WebDAV up on 127.0.0.1:18081"

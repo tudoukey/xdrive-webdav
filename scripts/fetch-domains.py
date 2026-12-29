@@ -63,8 +63,8 @@ def valid_host(h):
     if h in SKIP_HOSTS or "*" in h:
         return None
     try:
-        ipaddress.ip_address(h)
-        return h
+        ip = ipaddress.ip_address(h)
+        return h if ip.is_global else None  # never probe private/loopback IPs from lists
     except ValueError:
         pass
     return h if HOST_RE.match(h) else None
@@ -116,7 +116,7 @@ PARSERS = {"md-table": parse_md_table, "host-port": parse_host_port, "any-host":
 def fetch(url):
     req = urllib.request.Request(url, headers={"User-Agent": "xdrive-webdav-domains"})
     with urllib.request.urlopen(req, timeout=20) as r:
-        return r.read().decode("utf-8", "replace")
+        return r.read(2_000_000).decode("utf-8", "replace")  # cap untrusted source size
 
 
 SEARCH_QUERIES = ["free domain subdomain list", "优选域名 cloudflare",
@@ -157,12 +157,19 @@ def discover(mock=False):
             continue
         for repo in data.get("items", []):
             full = repo.get("full_name", "")
-            if full in KNOWN_REPOS or full in seen or repo.get("archived"):
+            if full in KNOWN_REPOS or full in seen or repo.get("archived") or repo.get("fork"):
                 continue
             blob = (full + " " + (repo.get("description") or "")).lower()
             if not any(k in blob for k in ("domain", "subdomain", "优选", "cloudflare", "cfip", "cf-")):
                 continue
             if repo.get("stargazers_count", 0) < 3:
+                continue
+            pushed = (repo.get("pushed_at") or "")[:10]
+            try:
+                age = (datetime.date.today() - datetime.date.fromisoformat(pushed)).days
+            except ValueError:
+                continue
+            if age > 180:  # stale list repo: drop out
                 continue
             seen.add(full)
             if len(found) >= 6:
@@ -192,6 +199,8 @@ def collect(mock=False):
     for s in BASE_SUFFIXES:
         pool[s] = "builtin"
     ok_sources = 0
+    fetched = 0
+    used = []
     for name, url, kind in SOURCES + discover(mock):
         try:
             text = MOCK_DATA.get(name, f"{abs(hash(name)) % 9999}.example.org:443\n") if mock else fetch(url)
@@ -200,10 +209,12 @@ def collect(mock=False):
             print(f"WARN source {name} failed: {e}", file=sys.stderr)
             continue
         ok_sources += 1
+        fetched += len(hosts)
+        used.append(name)
         for h in hosts:
             pool.setdefault(h, name)
         print(f"source {name}: {len(hosts)} hosts")
-    return pool, ok_sources
+    return pool, ok_sources, fetched, used
 
 
 def probe(host):
@@ -248,11 +259,19 @@ MOCK_DATA = {
 
 def main():
     mock = "--mock" in sys.argv
-    pool, ok_sources = collect(mock)
-    if ok_sources == 0 and not mock:
-        print("all sources failed; keeping previous outputs")
+    pool, ok_sources, fetched, used = collect(mock)
+    if (ok_sources == 0 or fetched == 0) and not mock:
+        print("all sources failed/empty; keeping previous outputs")
         return 0
-    hosts = list(pool)[:MAX_PROBE]
+    # round-robin across sources so late sources are not starved by MAX_PROBE
+    by_src = {}
+    for h, src in pool.items():
+        by_src.setdefault(src, []).append(h)
+    hosts = []
+    while len(hosts) < min(MAX_PROBE, len(pool)):
+        for src in by_src:
+            if by_src[src] and len(hosts) < MAX_PROBE:
+                hosts.append(by_src[src].pop(0))
     probe_fn = mock_probe if mock else probe
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
         results = list(ex.map(probe_fn, hosts))
@@ -262,11 +281,14 @@ def main():
         rows.append((host, pool[host], rate, avg_ms, tls_ms, score))
     rows.sort(key=lambda x: x[5], reverse=True)
     alive = [r for r in rows if r[2] > 0]
+    if not alive and not mock:
+        print("no host alive; keeping previous outputs")
+        return 0
     today = datetime.date.today().isoformat()
     os.makedirs("docs", exist_ok=True)
     with open("docs/candidates.txt", "w") as f:
         f.write(f"# candidate pool {today}, {len(pool)} hosts, sources: "
-                + ", ".join(n for n, _, _ in SOURCES) + ", builtin\n")
+                + ", ".join(used) + ", builtin\n")
         for h in sorted(pool):
             f.write(f"{h}\t{pool[h]}\n")
     with open("docs/domains.md", "w") as f:

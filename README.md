@@ -65,7 +65,7 @@ GitHub Actions 全自动，成功静默、失败通知：
 
 1. `upstream.yml`：定时抓 Xray-core 最新 release，下载二进制校验示例配置兼容性，更新兼容矩阵，有新版开 issue。
 2. `domains.yml`：每日全自动抓取可用优选域名并优化排名。抓取源：DustinWin/BestCF（优选域名+移动/联通/电信 IP，12 小时更新，第一源）、harys722/free-domains（106 个免费子域名服务清单）、lukemccrea/FreeSubdomains（交叉验证）、LancelotRar/best-cf-domains 与 best-cf-ips、camel52zhang/yxip（备份源）、nurmantg/awesome-free-subdomains、Stackryze Domains，以及 CF 优选数据站 wetest.vip、ipdb.030101.xyz、api.uouin.com 直抓容错；后缀池固定含 dpdns.org、qzz.io、pp.ua、eu.org、duckdns.org、dedyn.io、is-a.dev、js.org、de5.net、us.ci、kdns.fr、devs.li、isroot.in（Freenom 已死不列）。逻辑在 `scripts/fetch-domains.py`：解析去重、格式校验、逐个测延迟+成功率+TLS 握手、评分排名优选置顶、死剔除慢降权，输出 `docs/candidates.txt` 候选池、`docs/domains.md` 排名表、`docs/best-domain.txt` 优选清单（第一名默认取用）。另加自动搜寻：每日用 GitHub Search API 搜 free domain / 优选域名 / cloudflare preferred 等关键词，发现新清单仓库经格式+存活校验后自动纳入候选源，死源自动剔除，全程无人值守。单源挂了跳过不报错，全源挂保留上次清单。探测在 Actions 境外跑，排名只作存活/延迟参考，自己网络实测为准。
-3. `build.yml`：配置校验、脚本 lint、打包 release tarball。
+3. `build.yml`：配置校验、脚本 lint、打包 tarball artifact（非 Release）。
 
 ## 目录
 
@@ -74,3 +74,12 @@ GitHub Actions 全自动，成功静默、失败通知：
 - `systemd/` 单元文件
 - `caddy/` 反代 + no-store 片段
 - `docs/` 兼容矩阵、域名清单
+
+## 域名轮换（被封时）
+
+1. 从域名池取新域名（自有子域名或免费后缀注册，见 `docs/domains.md` 排名，本地实测可达为准）。
+2. CDN 隧道/源站绑定新域名，Caddy 站点块换名 reload，WebDAV 与 Xray 服务端不动。
+3. 客户端 `config/client.json` 模板 URL 域名同步替换，重启客户端。
+4. 实测：无认证请求应 401、带认证 PUT/GET/DELETE 全通、客户端出网 200 后再弃旧域名。
+
+未核实项：ECH 客户端是否启用（SNI 可能明文）、旁路由家宽真实延迟、免费后缀大陆直连（探测在境外）。
