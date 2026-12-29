@@ -3,93 +3,354 @@
 
 Supports PUT/GET/DELETE/PROPFIND/OPTIONS/MKCOL with Basic auth.
 Binds 127.0.0.1 by default; put a CDN/reverse proxy in front.
-Env: WEBDAV_ROOT, WEBDAV_USER, WEBDAV_PASS, WEBDAV_PORT.
+Env: WEBDAV_ROOT, WEBDAV_USER, WEBDAV_PASS, WEBDAV_PORT,
+     WEBDAV_MAX_CONCURRENT (default 32), WEBDAV_QUOTA_MB (default 1024, 0 = off).
 """
-import base64, os, html, hmac
+import base64
+import hmac
+import os
+import secrets
+import shutil
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, quote
 
-ROOT = os.environ.get("WEBDAV_ROOT", "/opt/xdrive/store")
+ROOT = os.path.realpath(os.environ.get("WEBDAV_ROOT", "/opt/xdrive/store"))
 USER = os.environ.get("WEBDAV_USER", "")
 PASS = os.environ.get("WEBDAV_PASS", "")
 PORT = int(os.environ.get("WEBDAV_PORT", "18081"))
+MAX_CONCURRENT = max(1, int(os.environ.get("WEBDAV_MAX_CONCURRENT", "32")))
+QUOTA_MB = int(os.environ.get("WEBDAV_QUOTA_MB", "1024"))
+MAX_PUT = 16 * 1024 * 1024        # XDRIVE files are small; cap abuse
+MAX_PROPFIND_BODY = 64 * 1024
+DISK_RESERVE = 16 * 1024 * 1024
+CHUNK = 64 * 1024
+
+
+def _is_tmp(name):
+    """Temp files written by PUT: .<name>.part-<pid>-<rand> (plus .part-* leftovers)."""
+    return name.startswith(".part-") or (name.startswith(".") and ".part-" in name)
+
+
+def _store_usage(root):
+    total = 0
+    for dirpath, _dirs, files in os.walk(root):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(dirpath, name))
+            except OSError:
+                pass
+    return total
+
+
+def _safe(fn):
+    """Wrap a do_* handler so no exception escapes with a traceback."""
+    def wrapper(self):
+        try:
+            fn(self)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
+        except Exception:
+            try:
+                if not self._responded:
+                    self._error(500)
+                else:
+                    self.close_connection = True
+            except Exception:
+                self.close_connection = True
+    wrapper.__name__ = fn.__name__
+    return wrapper
+
 
 class H(BaseHTTPRequestHandler):
-    def log_message(self, *a): pass
+    timeout = 30
+    protocol_version = "HTTP/1.0"
+    _responded = False
+
+    def log_message(self, *a):
+        pass
+
+    def send_response(self, code, message=None):
+        self._responded = True
+        super().send_response(code, message)
+
+    def handle_one_request(self):
+        self._responded = False
+        super().handle_one_request()
+
+    # ---------- helpers ----------
     def _auth(self):
         h = self.headers.get("Authorization", "")
-        if not h.startswith("Basic "): return False
+        if not h.startswith("Basic "):
+            return False
         try:
-            u, _, p = base64.b64decode(h[6:]).decode().partition(":")
+            u, _, p = base64.b64decode(h[6:], validate=True).decode("utf-8").partition(":")
         except Exception:
             return False
-        return bool(USER and PASS) and hmac.compare_digest(u, USER) and hmac.compare_digest(p, PASS)  # fail closed
+        return (bool(USER and PASS)
+                and hmac.compare_digest(u.encode("utf-8"), USER.encode("utf-8"))
+                and hmac.compare_digest(p.encode("utf-8"), PASS.encode("utf-8")))  # fail closed
+
     def _path(self):
-        rel = unquote(urlparse(self.path).path)
-        rel = rel[4:] if rel.startswith("/dav") else rel
-        full = os.path.normpath(os.path.join(ROOT, rel.lstrip("/")))
-        root = os.path.normpath(ROOT)
-        return full if os.path.commonpath([full, root]) == root else None
+        raw = unquote(urlparse(self.path).path)
+        if "\x00" in raw:
+            return None
+        if raw == "/dav":
+            rel = "/"
+        elif raw.startswith("/dav/"):
+            rel = raw[4:]
+        else:
+            rel = raw
+        root = os.path.realpath(ROOT)
+        full = os.path.realpath(os.path.join(root, rel.lstrip("/")))
+        try:
+            if os.path.commonpath([full, root]) != root:
+                return None
+        except ValueError:
+            return None
+        return full
+
     def _deny(self):
+        body = b"401 Unauthorized\n"
         self.send_response(401)
         self.send_header("WWW-Authenticate", 'Basic realm="dav"')
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-    def do_OPTIONS(self):
-        self.send_response(200)
-        self.send_header("DAV", "1")
-        self.send_header("Allow", "OPTIONS,GET,PUT,DELETE,PROPFIND,MKCOL")
+        self.wfile.write(body)
+
+    def _error(self, code, close=False):
+        body = ("%d %s\n" % (code, self.responses.get(code, ("", ""))[0])).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        if close:
+            self.send_header("Connection", "close")
+            self.close_connection = True
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-    def do_PUT(self):
-        if not self._auth(): return self._deny()
-        p = self._path()
-        if p is None: return self.send_error(403)
-        os.makedirs(os.path.dirname(p), exist_ok=True)
+        self.wfile.write(body)
+
+    def _reply(self, code, body=b"", ctype=None, extra=None):
+        self.send_response(code)
+        if ctype:
+            self.send_header("Content-Type", ctype)
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    @staticmethod
+    def _cleanup(path):
         try:
-            n = int(self.headers.get("Content-Length", 0))
-        except ValueError:
-            return self.send_error(400)
-        if n < 0 or n > 16 * 1024 * 1024:  # XDRIVE files are small; cap abuse
-            return self.send_error(413)
-        with open(p, "wb") as f:
-            f.write(self.rfile.read(n))
-        self.send_response(201); self.end_headers()
+            os.remove(path)
+        except OSError:
+            pass
+
+    def _read_body_limit(self, limit):
+        """Consume a small request body; returns None ok, else an error code tuple."""
+        if self.headers.get("Transfer-Encoding"):
+            return (400, True)
+        cl = self.headers.get("Content-Length")
+        if cl is None:
+            return None
+        try:
+            n = int(cl.strip())
+        except (TypeError, ValueError):
+            return (400, False)
+        if n < 0:
+            return (400, False)
+        if n > limit:
+            return (413, True)
+        remaining = n
+        while remaining > 0:
+            chunk = self.rfile.read(min(CHUNK, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+        return None
+
+    # ---------- methods ----------
+    @_safe
+    def do_OPTIONS(self):
+        self._reply(200, extra={"DAV": "1", "Allow": "OPTIONS,GET,PUT,DELETE,PROPFIND,MKCOL"})
+
+    @_safe
+    def do_PUT(self):
+        if not self._auth():
+            return self._deny()
+        p = self._path()
+        if p is None:
+            return self._error(403)
+        raw_path = unquote(urlparse(self.path).path)
+        if raw_path.endswith("/") or os.path.isdir(p):
+            return self._error(405)
+        cl = self.headers.get("Content-Length")
+        if cl is None:
+            return self._error(411, close=bool(self.headers.get("Transfer-Encoding")))
+        try:
+            n = int(cl.strip())
+        except (TypeError, ValueError):
+            return self._error(400)
+        if n < 0:
+            return self._error(400)
+        if n > MAX_PUT:
+            return self._error(413, close=True)
+        parent = os.path.dirname(p)
+        try:
+            os.makedirs(parent, exist_ok=True)
+        except (FileExistsError, NotADirectoryError):
+            return self._error(409)
+        except OSError:
+            return self._error(500)
+        if not os.path.isdir(parent):
+            return self._error(409)
+        try:
+            free = shutil.disk_usage(parent).free
+        except OSError:
+            return self._error(500)
+        if free < n + DISK_RESERVE:
+            return self._error(507, close=True)
+        if QUOTA_MB > 0 and _store_usage(ROOT) + n > QUOTA_MB * 1024 * 1024:
+            return self._error(507, close=True)
+        tmp = os.path.join(parent, ".%s.part-%d-%s" % (os.path.basename(p), os.getpid(), secrets.token_hex(4)))
+        try:
+            with open(tmp, "wb") as f:
+                remaining = n
+                while remaining > 0:
+                    chunk = self.rfile.read(min(CHUNK, remaining))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    remaining -= len(chunk)
+                if remaining != 0:
+                    raise ValueError("short body")
+                f.flush()
+            os.replace(tmp, p)
+        except (ValueError, TimeoutError, ConnectionResetError, BrokenPipeError):
+            self._cleanup(tmp)
+            self.close_connection = True
+            return self._error(400)
+        except OSError as e:
+            self._cleanup(tmp)
+            if getattr(e, "errno", None) == 28:  # ENOSPC
+                return self._error(507, close=True)
+            return self._error(500)
+        return self._reply(201)
+
+    @_safe
     def do_GET(self):
-        if not self._auth(): return self._deny()
+        if not self._auth():
+            return self._deny()
         p = self._path()
-        if p is None or not os.path.isfile(p): return self.send_error(404)
-        data = open(p, "rb").read()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers(); self.wfile.write(data)
+        if p is None:
+            return self._error(403)
+        if not os.path.isfile(p):
+            return self._error(404)
+        try:
+            f = open(p, "rb")
+        except FileNotFoundError:
+            return self._error(404)
+        except OSError:
+            return self._error(500)
+        with f:
+            size = os.fstat(f.fileno()).st_size
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            shutil.copyfileobj(f, self.wfile, CHUNK)
+
+    @_safe
     def do_DELETE(self):
-        if not self._auth(): return self._deny()
+        if not self._auth():
+            return self._deny()
         p = self._path()
-        if p and os.path.isfile(p): os.remove(p)
-        self.send_response(204); self.end_headers()
+        if p is None:
+            return self._error(403)
+        if os.path.isfile(p):
+            try:
+                os.remove(p)
+            except FileNotFoundError:
+                pass
+        return self._reply(204)
+
+    @_safe
     def do_MKCOL(self):
-        if not self._auth(): return self._deny()
+        if not self._auth():
+            return self._deny()
         p = self._path()
-        if p: os.makedirs(p, exist_ok=True)
-        self.send_response(201); self.end_headers()
+        if p is None:
+            return self._error(403)
+        try:
+            os.makedirs(p, exist_ok=True)
+        except FileExistsError:
+            return self._error(405)
+        except NotADirectoryError:
+            return self._error(409)
+        return self._reply(201)
+
+    @_safe
     def do_PROPFIND(self):
-        if not self._auth(): return self._deny()
+        if not self._auth():
+            return self._deny()
         p = self._path()
-        if p is None or not os.path.isdir(p): return self.send_error(404)
-        n = int(self.headers.get("Content-Length", 0))
-        if n: self.rfile.read(n)
+        if p is None:
+            return self._error(403)
+        bad = self._read_body_limit(MAX_PROPFIND_BODY)
+        if bad:
+            return self._error(bad[0], close=bad[1])
         items = []
-        for name in sorted(os.listdir(p)):
-            items.append(f"<D:response><D:href>/dav/{quote(name)}</D:href></D:response>")
+        if os.path.isdir(p):
+            try:
+                names = sorted(os.listdir(p))
+            except OSError:
+                return self._error(500)
+            for name in names:
+                if _is_tmp(name):
+                    continue
+                items.append("<D:response><D:href>/dav/%s</D:href></D:response>" % quote(name))
+        elif os.path.exists(p):
+            raw = unquote(urlparse(self.path).path)
+            items.append("<D:response><D:href>%s</D:href></D:response>" % quote(raw))
+        # missing directory/path: empty multistatus (first listing before any PUT)
         body = ('<?xml version="1.0" encoding="utf-8"?>'
                 '<D:multistatus xmlns:D="DAV:">' + "".join(items) + "</D:multistatus>").encode()
-        self.send_response(207)
-        self.send_header("Content-Type", "application/xml; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers(); self.wfile.write(body)
+        self._reply(207, body, "application/xml; charset=utf-8", {"Cache-Control": "no-store"})
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 64
+
+    def __init__(self, *args, **kwargs):
+        self._sem = threading.BoundedSemaphore(MAX_CONCURRENT)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        self._sem.acquire()
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._sem.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._sem.release()
+
 
 if __name__ == "__main__":
     os.makedirs(ROOT, exist_ok=True)
-    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+    srv = Server(("127.0.0.1", PORT), H)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()

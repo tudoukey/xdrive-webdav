@@ -4,7 +4,7 @@
 set -euo pipefail
 DIR=/opt/xdrive
 BACKUP=/root/backups/xdrive-latest
-mkdir -p "$DIR/store" "$BACKUP"
+mkdir -p "$DIR/store/xdrive-store" "$BACKUP"
 for f in server.json webdav.py credentials.env; do [ -f "$DIR/$f" ] && cp -a "$DIR/$f" "$BACKUP/" || true; done
 
 if [ ! -f "$DIR/credentials.env" ]; then
