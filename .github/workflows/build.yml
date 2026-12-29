@@ -2,18 +2,19 @@ name: build
 on:
   push: {branches: [main]}
   workflow_dispatch:
-permissions: {contents: write}
+concurrency: {group: xdrive-webdav-main, cancel-in-progress: false}
+permissions: {contents: read}
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Lint scripts and validate JSON
         run: |
-          python3 -m py_compile scripts/webdav.py
+          python3 -m py_compile scripts/webdav.py scripts/fetch-domains.py
           bash -n scripts/deploy.sh scripts/clean-store.sh
           python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('config/*.json')]"
       - name: Package tarball
-        run: tar --exclude=.git -czf xdrive-webdav.tar.gz README.md config scripts systemd caddy docs
-      - uses: actions/upload-artifact@v4
+        run: tar --exclude=.git --exclude=__pycache__ --exclude='*/__pycache__' -czf xdrive-webdav.tar.gz README.md config scripts systemd caddy docs
+      - uses: actions/upload-artifact@v7
         with: {name: xdrive-webdav, path: xdrive-webdav.tar.gz}
