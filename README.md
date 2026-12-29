@@ -90,12 +90,6 @@ Windows 端只走 v2rayN 自定义配置导入，模板 `windows/client.json`（
 
 mark 说明：Windows 不支持 SO_MARK。实证 Xray-core 源码 `transport/internet/sockopt_windows.go`（HEAD cfae032，2026-12-27）出站 sockopt 处理里根本不读 `Mark` 字段，配置带 mark 也只是被静默忽略、不报错。旁路由那套 mark 绕过是 Linux 专用，Windows 模板已去掉 mark，只保留 `domainStrategy: ForceIP`。
 
-## PassWall 接法
-
-PassWall（26.12.26 实查源码）原生不支持 XDRIVE：节点 transport 只有 raw/mkcp/ws/grpc/httpupgrade/xhttp，全仓无 xdrive，无自定义出站 JSON 入口。改生成脚本的路线升级会被覆盖，不推荐。
-
-零改源码接法：先按「旁路由一键安装」装好本地 Xray 客户端（socks `127.0.0.1:10808`，自有标记绕过透明代理），PassWall 里建一个 Socks 节点指向 `127.0.0.1:10808`，分流规则把要走 XDRIVE 的流量指到该节点。本地客户端轮询流量靠自有标记 `0x5844` + ForceIP 绕过，不依赖 PassWall 自身的标记。此组合未在真机实测。
-
 ## 自动化
 
 GitHub Actions 全自动，成功静默、失败通知：
