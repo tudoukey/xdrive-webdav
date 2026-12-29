@@ -1,0 +1,11 @@
+[Unit]
+Description=XDRIVE Xray server
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/xray run -config /opt/xdrive/server.json
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
