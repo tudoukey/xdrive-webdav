@@ -1,0 +1,3 @@
+credentials.env
+*.local.json
+__pycache__/
