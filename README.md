@@ -76,6 +76,20 @@ sh scripts/install-openwrt.sh
 - `ip rule add fwmark 0x5844 lookup main priority 100`（v4+v6，持久化脚本 `/etc/xdrive-bypass.sh` 挂 firewall include）让带标记流量走主路由表，绕过 TUN/透明代理捕获；
 - DNS 漏点：只打 mark 不够，Go 解析器查域名不带标记，会被透明代理 DNS 劫持拿到假地址，带标记直连假地址就超时，表现为时通时不通。`ForceIP` 让 Xray 内部解析后以 IP 拨号，堵住这个漏点。冷启动首发可能超时，热连正常。
 
+## Windows（v2rayN）
+
+Windows 端只走 v2rayN 自定义配置导入，模板 `windows/client.json`（socks 入站 `127.0.0.1:10808`，VLESS+XDRIVE template 出站）。
+
+导入步骤：
+
+1. 先填占位符：把 `windows/client.json` 复制一份改名保存，替换全部 `YOUR_` 占位（`YOUR_DOMAIN` 域名、`YOUR_UUID`、`YOUR_ENCRYPTION_FROM_XRAY_VLESSENC` 用服务端 `xray vlessenc` 生成的 encryption、`YOUR_WEBDAV_USER`/`YOUR_WEBDAV_PASS` WebDAV 账号密码）。填好的文件含凭据，不要提交到任何仓库。
+2. v2rayN 主界面「服务器」菜单 →「添加自定义配置」，备注随便填，核心选 Xray，浏览选中填好的 JSON 文件保存。
+3. 选中该条目设为活动服务器。自定义配置完全按文件运行，v2rayN 的设置功能对它不生效；系统代理要手动指向 `127.0.0.1:10808`（socks），或在配置里改入站端口与 v2rayN 监听端口一致。
+
+内核版本：XDRIVE 需新版 Xray 内核，且客户端与服务端版本必须一致（SACK breaking，服务端实测 26.12.22）。核对方法：v2rayN「检查更新」里看 Xray 内核版本并更新到与服务端一致；或在 v2rayN 目录下对内核可执行文件跑 `xray version`。
+
+mark 说明：Windows 不支持 SO_MARK。实证 Xray-core 源码 `transport/internet/sockopt_windows.go`（HEAD cfae032，2026-12-27）出站 sockopt 处理里根本不读 `Mark` 字段，配置带 mark 也只是被静默忽略、不报错。旁路由那套 mark 绕过是 Linux 专用，Windows 模板已去掉 mark，只保留 `domainStrategy: ForceIP`。
+
 ## 自动化
 
 GitHub Actions 全自动，成功静默、失败通知：
@@ -92,6 +106,7 @@ GitHub Actions 全自动，成功静默、失败通知：
 - `caddy/` 反代 + no-store 片段
 - `docs/` 兼容矩阵、域名清单
 - `openwrt/` 旁路由整套：cgi 开关页、LuCI menu/acl/view、procd init、绕过脚本、客户端占位模板
+- `windows/` v2rayN 自定义配置导入占位模板
 
 ## 域名轮换（被封时）
 

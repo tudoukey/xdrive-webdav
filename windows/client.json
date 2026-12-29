@@ -1,0 +1,90 @@
+{
+  "log": {
+    "loglevel": "warning"
+  },
+  "inbounds": [
+    {
+      "tag": "socks-in",
+      "listen": "127.0.0.1",
+      "port": 10808,
+      "protocol": "socks",
+      "settings": {
+        "udp": true
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "xdrive-out",
+      "protocol": "vless",
+      "settings": {
+        "address": "YOUR_DOMAIN",
+        "port": 443,
+        "id": "YOUR_UUID",
+        "encryption": "YOUR_ENCRYPTION_FROM_XRAY_VLESSENC",
+        "multiplex": {
+          "enabled": true,
+          "maxConcurrency": 8
+        }
+      },
+      "streamSettings": {
+        "sockopt": {
+          "domainStrategy": "ForceIP"
+        },
+        "network": "xdrive",
+        "xdriveSettings": {
+          "remoteFolder": "xdrive-store",
+          "service": "template",
+          "secrets": [
+            "YOUR_WEBDAV_USER",
+            "YOUR_WEBDAV_PASS"
+          ],
+          "eagerWindowMs": 10000,
+          "sessionTtlSeconds": 300,
+          "template": {
+            "flatten": true,
+            "auth": {
+              "type": "basic",
+              "username": "{secret0}",
+              "password": "{secret1}"
+            },
+            "put": {
+              "method": "PUT",
+              "url": "https://YOUR_DOMAIN/dav/{folder}/{name}",
+              "headers": {
+                "Content-Type": "application/octet-stream"
+              }
+            },
+            "get": {
+              "method": "GET",
+              "url": "https://YOUR_DOMAIN/dav/{folder}/{name}"
+            },
+            "delete": {
+              "method": "DELETE",
+              "url": "https://YOUR_DOMAIN/dav/{folder}/{name}"
+            },
+            "list": {
+              "method": "PROPFIND",
+              "url": "https://YOUR_DOMAIN/dav/{folder}/",
+              "headers": {
+                "Depth": "1",
+                "Content-Type": "application/xml"
+              },
+              "body": "<?xml version=\"1.0\"?><propfind xmlns=\"DAV:\"><prop><displayname/></prop></propfind>",
+              "namesRegex": "<D:href>[^<]*/([^/<]+)</D:href>"
+            },
+            "retry": {
+              "status": [
+                429,
+                500,
+                502,
+                503,
+                504
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}
