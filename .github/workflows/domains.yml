@@ -9,60 +9,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Probe, score and rank free domain suffixes
-        run: |
-          python3 - <<'PY'
-          import subprocess, statistics, datetime
-
-          SUFFIXES = ["pages.dev", "workers.dev", "github.io", "eu.org", "pp.ua", "js.org"]
-          TRIES = 3
-
-          def probe(host):
-              totals, tls, ok = [], [], 0
-              for _ in range(TRIES):
-                  r = subprocess.run(
-                      ["curl", "-sS", "-o", "/dev/null", "-m", "10",
-                       "-w", "%{http_code} %{time_total} %{time_appconnect}",
-                       f"https://{host}/"],
-                      capture_output=True, text=True)
-                  parts = r.stdout.split()
-                  if r.returncode == 0 and len(parts) == 3 and parts[0] != "000":
-                      ok += 1
-                      totals.append(float(parts[1]) * 1000)
-                      tls.append(float(parts[2]) * 1000)
-              if ok == 0:
-                  return 0.0, None, None
-              return ok / TRIES, statistics.mean(totals), statistics.mean(tls)
-
-          rows = []
-          for s in SUFFIXES:
-              rate, avg_ms, tls_ms = probe(s)
-              score = rate * 100 - (avg_ms / 20 if avg_ms else 100)
-              rows.append((s, rate, avg_ms, tls_ms, score))
-          rows.sort(key=lambda x: x[4], reverse=True)
-          alive = [r for r in rows if r[1] > 0]
-          today = datetime.date.today().isoformat()
-
-          with open("docs/domains.md", "w") as f:
-              f.write("# Free domain suffix ranking (auto-optimized)\n\n")
-              f.write("Auto-updated by domains.yml: latency + success rate + TLS handshake, "
-                      "scored and ranked, best first. Dead suffixes are dropped from the "
-                      "recommended list, slow ones are down-weighted. "
-                      "Suffix alive != your subdomain reachable; test from your own network.\n\n")
-              f.write(f"Best: **{alive[0][0]}**\n\n" if alive else "Best: none alive\n\n")
-              f.write("| rank | suffix | success | avg latency | avg TLS | score | checked |\n")
-              f.write("|---|---|---|---|---|---|---|\n")
-              for i, (s, rate, avg_ms, tls_ms, score) in enumerate(rows, 1):
-                  lat = f"{avg_ms:.0f} ms" if avg_ms else "-"
-                  tls = f"{tls_ms:.0f} ms" if tls_ms else "-"
-                  f.write(f"| {i} | {s} | {rate:.0%} | {lat} | {tls} | {score:.1f} | {today} |\n")
-
-          with open("docs/best-domain.txt", "w") as f:
-              for s, rate, *_ in alive:
-                  f.write(s + "\n")
-          print("best:", alive[0][0] if alive else "none")
-          PY
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/fetch-domains.py
       - name: Commit if changed
         run: |
           git config user.name github-actions; git config user.email actions@github.com
-          git add docs/domains.md docs/best-domain.txt
+          git add docs/candidates.txt docs/domains.md docs/best-domain.txt
           git diff --cached --quiet || { git commit -m "domains: refresh ranked availability"; git push; }
