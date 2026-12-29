@@ -64,7 +64,7 @@ sudo bash scripts/deploy.sh
 GitHub Actions 全自动，成功静默、失败通知：
 
 1. `upstream.yml`：定时抓 Xray-core 最新 release，下载二进制校验示例配置兼容性，更新兼容矩阵，有新版开 issue。
-2. `domains.yml`：定时检测免费域名后缀存活，更新 `docs/domains.md` 可用清单，死后缀自动剔除。
+2. `domains.yml`：每日全自动抓取可用优选域名并优化排名。抓取源：DustinWin/BestCF（优选域名+移动/联通/电信 IP，12 小时更新，第一源）、harys722/free-domains（106 个免费子域名服务清单）、lukemccrea/FreeSubdomains（交叉验证）、LancelotRar/best-cf-domains 与 best-cf-ips、camel52zhang/yxip（备份源），以及 CF 优选数据站 wetest.vip、ipdb.030101.xyz、api.uouin.com 直抓容错；后缀池固定含 dpdns.org、qzz.io、pp.ua、eu.org、duckdns.org、dedyn.io、is-a.dev、js.org、de5.net、us.ci、kdns.fr（Freenom 已死不列）。逻辑在 `scripts/fetch-domains.py`：解析去重、格式校验、逐个测延迟+成功率+TLS 握手、评分排名优选置顶、死剔除慢降权，输出 `docs/candidates.txt` 候选池、`docs/domains.md` 排名表、`docs/best-domain.txt` 优选清单（第一名默认取用）。单源挂了跳过不报错，全源挂保留上次清单。探测在 Actions 境外跑，排名只作存活/延迟参考，自己网络实测为准。
 3. `build.yml`：配置校验、脚本 lint、打包 release tarball。
 
 ## 目录
