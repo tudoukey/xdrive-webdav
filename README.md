@@ -1,0 +1,76 @@
+# xdrive-webdav
+
+Xray **XDRIVE** 自建 WebDAV 存储后端方案：客户端与服务端永不直连，双方往共享 WebDAV 文件夹写小文件并轮询对方文件。服务端不开代理端口、不暴露 IP；存储层走 CDN，域名被封换域名续命。
+
+## 原理
+
+XDRIVE 是 Xray 的存储传输（见 [XTLS/Xray-core](https://github.com/XTLS/Xray-core)）。官方主打 Google Drive，template 后端可接任意 HTTP API。本方案用 template 接自建 WebDAV：
+
+```
+客户端 (旁路由/手机)                CDN                VPS
+  Xray client ──HTTPS──► 域名轮换池 ──► Caddy ──► WebDAV (127.0.0.1)
+                                                      ▲
+  轮询 GET/PROPFIND                                   │ 本机轮询
+                                                      │
+                                                 Xray server ──► 目标网站
+```
+
+- 上行：客户端把数据切成小文件 PUT 进 WebDAV，服务端轮询取走转发。
+- 下行：服务端把响应写成文件，客户端轮询取走。
+- 两端只跟存储打交道，流量形态是普通 HTTPS 文件同步。
+
+## 为什么自建 WebDAV
+
+借存储的账算三笔：审查者手里服务商的筹码多重、封域名伤多少自己人、你够不够得着。
+
+| 后端 | 死法 | 续命 |
+|---|---|---|
+| Google Drive | 大陆直连不了 | 无 |
+| OneDrive | 账号被封（微软在中国筹码重）+ Azure 注册绑卡 | 换号 |
+| 冷门网盘 (Koofr 等) | 域名被封，零附带伤害 | 换号 |
+| **自建 WebDAV+CDN** | **域名被封** | **换域名，几分钟** |
+
+自建版无第三方配额、无封号、无实名；域名轮换池（免费子域名 + 自有域名混搭）把封域名从死法降级成日常维护。代价：没有大站附带伤害护体，防的是被发现，不是封不起。
+
+与官方范例区别：Google Drive 范例借大站、境外场景；Yandex WebDAV 范例是俄区路线。本方案是中国场景的自建形态，template 映射与 Yandex 范例同构（PROPFIND + namesRegex）。
+
+## 实测数字（2026-12-29，1 核 1GB VPS）
+
+- 同机客户端走 WebDAV HTTP：冷启动约 1.0–1.2s，热会话约 0.83s，下载 1MiB 约 1.0–1.3 MB/s。
+- 经 CDN 暴露后：冷启动 1.48s，热会话 0.98s，下载约 1.03 MB/s；错密码负对照 401。
+- 轮询压测 33.9 次/秒 PROPFIND，WebDAV 占单核 CPU 8%。
+- 未核实：ECH 是否真生效（SNI 可能明文）、旁路由真实延迟。
+
+## 适用场景
+
+- 冷备保命：其他路全断时收发消息、刷图文、刷 AI。
+- 低频小包：订阅拉取、配置同步。
+- 不适合：视频（480p 以下勉强）、游戏、远程桌面。RTT 秒级，吞吐约 1 MB/s。
+
+## 快速开始
+
+服务端（VPS）：
+
+```bash
+sudo bash scripts/deploy.sh
+```
+
+脚本生成凭据、装 WebDAV + Xray 服务端 systemd 单元、备份只留最新一份。之后把域名指向 VPS 并套 CDN，Caddy 片段见 `caddy/`。
+
+客户端：改 `config/client.json` 占位符（域名、账号密码、UUID、encryption），Xray 版本必须与服务端一致（SACK breaking）。
+
+## 自动化
+
+GitHub Actions 全自动，成功静默、失败通知：
+
+1. `upstream.yml`：定时抓 Xray-core 最新 release，下载二进制校验示例配置兼容性，更新兼容矩阵，有新版开 issue。
+2. `domains.yml`：定时检测免费域名后缀存活，更新 `docs/domains.md` 可用清单，死后缀自动剔除。
+3. `build.yml`：配置校验、脚本 lint、打包 release tarball。
+
+## 目录
+
+- `config/` 服务端/客户端 Xray JSON 模板（占位符）
+- `scripts/` WebDAV 服务、部署、清 store
+- `systemd/` 单元文件
+- `caddy/` 反代 + no-store 片段
+- `docs/` 兼容矩阵、域名清单
