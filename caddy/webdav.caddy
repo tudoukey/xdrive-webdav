@@ -1,0 +1,8 @@
+# Merge into your Caddyfile site block. Replace YOUR_DOMAIN.
+# CDN in front must bypass cache for /dav/* (no-store below helps).
+YOUR_DOMAIN {
+    handle_path /dav/* {
+        header Cache-Control "no-store"
+        reverse_proxy 127.0.0.1:18081
+    }
+}
