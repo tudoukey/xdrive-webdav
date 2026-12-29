@@ -1,0 +1,6 @@
+[Unit]
+Description=Clean stale XDRIVE store files
+
+[Service]
+Type=oneshot
+ExecStart=/opt/xdrive/clean-store.sh
