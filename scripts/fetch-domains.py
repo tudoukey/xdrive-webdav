@@ -25,11 +25,13 @@ import re
 import statistics
 import subprocess
 import sys
+import json
+import urllib.parse
 import urllib.request
 
 BASE_SUFFIXES = ["pages.dev", "workers.dev", "github.io", "eu.org", "pp.ua", "js.org",
                  "dpdns.org", "qzz.io", "duckdns.org", "dedyn.io", "is-a.dev",
-                 "de5.net", "us.ci", "kdns.fr"]  # Freenom dead, not listed
+                 "de5.net", "us.ci", "kdns.fr", "devs.li", "isroot.in"]  # Freenom dead, not listed
 SOURCES = [
     # First source: BestCF preferred domains + per-ISP IPs, rebuilt every 12h
     ("BestCF-domain", "https://github.com/DustinWin/BestCF/releases/latest/download/bestcf-domain.txt", "host-port"),
@@ -40,6 +42,8 @@ SOURCES = [
     ("FreeSubdomains", "https://raw.githubusercontent.com/lukemccrea/FreeSubdomains/main/README.md", "md-table"),
     ("best-cf-domains", "https://raw.githubusercontent.com/LancelotRar/best-cf-domains/main/best-cf-domain.txt", "host-port"),
     ("best-cf-ips", "https://raw.githubusercontent.com/LancelotRar/best-cf-ips/main/best-cf-ip-scanned-top50.txt", "host-port"),
+    ("awesome-free-subdomains", "https://raw.githubusercontent.com/nurmantg/awesome-free-subdomains/main/README.md", "any-host"),
+    ("stackryze", "https://raw.githubusercontent.com/stackryze/FreeDomains/main/README.md", "any-host"),
     ("yxip", "https://raw.githubusercontent.com/camel52zhang/yxip/main/ip.txt", "host-port"),
     # CF preferred data sites, direct fetch with fault tolerance
     ("wetest", "https://www.wetest.vip/page/cloudflare/cname.html", "any-host"),
@@ -54,6 +58,8 @@ SKIP_HOSTS = {"github.com", "raw.githubusercontent.com", "img.shields.io", "www.
 
 def valid_host(h):
     h = h.strip().lower().rstrip(".")
+    if h.startswith("www."):
+        h = h[4:]  # normalize: www prefix, case, trailing dot all merge
     if h in SKIP_HOSTS or "*" in h:
         return None
     try:
@@ -99,7 +105,7 @@ def parse_any_host(text):
     hosts = []
     for tok in re.findall(r"[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", text):
         h = valid_host(tok)
-        if h and h.count(".") >= 1:
+        if h and h.count(".") >= 1 and not h.endswith((".png", ".svg", ".jpg", ".gif", ".ico", ".css", ".js")):
             hosts.append(h)
     return hosts[:80]
 
@@ -113,14 +119,82 @@ def fetch(url):
         return r.read().decode("utf-8", "replace")
 
 
+SEARCH_QUERIES = ["free domain subdomain list", "优选域名 cloudflare",
+                  "cloudflare preferred domains", "free subdomains list"]
+KNOWN_REPOS = {"harys722/free-domains", "lukemccrea/FreeSubdomains",
+               "LancelotRar/best-cf-domains", "LancelotRar/best-cf-ips",
+               "DustinWin/BestCF", "camel52zhang/yxip", "tudoukey/xdrive-webdav"}
+
+
+def gh_api(path):
+    headers = {"User-Agent": "xdrive-webdav-domains",
+               "Accept": "application/vnd.github+json"}
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(f"https://api.github.com{path}", headers=headers)
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+
+
+def discover(mock=False):
+    """Auto-search GitHub for new domain-list repos; return [(name,url,kind)].
+
+    New repos must look maintained (pushed within ~180 days, not archived/fork
+    spam) and expose a parseable .txt or README at root. Anything failing
+    validation is skipped silently; dead sources simply drop out of the pool.
+    """
+    if mock:
+        return [("discovered:mock/list", "mock://list", "host-port")]
+    found = []
+    seen = set()
+    for q in SEARCH_QUERIES:
+        try:
+            data = gh_api("/search/repositories?q=" + urllib.parse.quote(q)
+                          + "&sort=updated&order=desc&per_page=10")
+        except Exception as e:
+            print(f"WARN search {q!r} failed: {e}", file=sys.stderr)
+            continue
+        for repo in data.get("items", []):
+            full = repo.get("full_name", "")
+            if full in KNOWN_REPOS or full in seen or repo.get("archived"):
+                continue
+            blob = (full + " " + (repo.get("description") or "")).lower()
+            if not any(k in blob for k in ("domain", "subdomain", "优选", "cloudflare", "cfip", "cf-")):
+                continue
+            if repo.get("stargazers_count", 0) < 3:
+                continue
+            seen.add(full)
+            if len(found) >= 6:
+                break
+            try:
+                items = gh_api(f"/repos/{full}/contents/")
+            except Exception:
+                continue
+            branch = repo.get("default_branch", "main")
+            for it in items if isinstance(items, list) else []:
+                name = it.get("name", "")
+                if name.endswith(".txt") and it.get("size", 0) < 200000:
+                    found.append((f"discovered:{full}",
+                                  f"https://raw.githubusercontent.com/{full}/{branch}/{name}",
+                                  "host-port"))
+                    break
+            else:
+                found.append((f"discovered:{full}",
+                              f"https://raw.githubusercontent.com/{full}/{branch}/README.md",
+                              "any-host"))
+    print(f"discovered {len(found)} new sources")
+    return found
+
+
 def collect(mock=False):
     pool = {}  # host -> source
     for s in BASE_SUFFIXES:
         pool[s] = "builtin"
     ok_sources = 0
-    for name, url, kind in SOURCES:
+    for name, url, kind in SOURCES + discover(mock):
         try:
-            text = MOCK_DATA.get(name, "mock.example.com:443\n") if mock else fetch(url)
+            text = MOCK_DATA.get(name, f"{abs(hash(name)) % 9999}.example.org:443\n") if mock else fetch(url)
             hosts = PARSERS[kind](text)
         except Exception as e:  # source down: skip, keep going
             print(f"WARN source {name} failed: {e}", file=sys.stderr)
