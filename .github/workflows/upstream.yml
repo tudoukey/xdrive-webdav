@@ -19,12 +19,22 @@ jobs:
           unzip -o -q xray.zip xray && chmod +x xray
       - name: Validate example configs (placeholders filled with dummy values)
         run: |
-          set -e
+          set -euo pipefail
+          enc_out="$(./xray vlessenc)"
+          encryption="$(printf '%s\n' "$enc_out" | sed -n 's/.*"encryption"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+          decryption="$(printf '%s\n' "$enc_out" | sed -n 's/.*"decryption"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+          test -n "$encryption"
+          test -n "$decryption"
+          encryption_esc="${encryption//\\/\\\\}"; encryption_esc="${encryption_esc//&/\\&}"
+          decryption_esc="${decryption//\\/\\\\}"; decryption_esc="${decryption_esc//&/\\&}"
           for f in config/server.json config/client.json; do
             sed -e 's/YOUR_DOMAIN/example.com/g' -e 's/YOUR_WEBDAV_USER/u/g' -e 's/YOUR_WEBDAV_PASS/p/g' \
                 -e 's/YOUR_UUID/00000000-0000-4000-8000-000000000000/g' \
-                -e 's/YOUR_DECRYPTION_FROM_XRAY_VLESSENC/none/g' \
-                -e 's/YOUR_ENCRYPTION_FROM_XRAY_VLESSENC/none/g' "$f" > /tmp/check.json
+                -e "s|YOUR_DECRYPTION[A-Z_]*|$decryption_esc|g" \
+                -e "s|YOUR_ENCRYPTION[A-Z_]*|$encryption_esc|g" \
+                -e "s|\"decryption\": \"none\"|\"decryption\": \"$decryption_esc\"|g" \
+                -e "s|\"encryption\": \"none\"|\"encryption\": \"$encryption_esc\"|g" "$f" > /tmp/check.json
+            ! grep -Eq '"(decryption|encryption)": "(none|YOUR_)' /tmp/check.json
             ./xray run -test -config /tmp/check.json
           done
       # Only reached when validation above passed; a failed check fails the
@@ -44,4 +54,4 @@ jobs:
         run: |
           tag="${{ steps.rel.outputs.tag }}"
           gh issue list --search "Xray-core $tag in:title" --json number -q length | grep -qx 0 &&
-            gh issue create --title "Xray-core $tag released" --body "Config compatibility checked by upstream workflow." || true
+          gh issue create --title "Xray-core $tag released" --body "Config compatibility checked by upstream workflow." || true
