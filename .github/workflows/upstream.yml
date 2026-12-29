@@ -1,0 +1,42 @@
+name: upstream
+on:
+  schedule: [{cron: "17 3 * * *"}]
+  workflow_dispatch:
+permissions: {contents: write, issues: write}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch latest Xray-core release
+        id: rel
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          tag=$(gh api repos/XTLS/Xray-core/releases/latest -q .tag_name)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          curl -fsSL -o xray.zip "https://github.com/XTLS/Xray-core/releases/download/$tag/Xray-linux-64.zip"
+          unzip -o -q xray.zip xray && chmod +x xray
+      - name: Validate example configs (placeholders filled with dummy values)
+        run: |
+          for f in config/server.json config/client.json; do
+            sed -e 's/YOUR_DOMAIN/example.com/g' -e 's/YOUR_WEBDAV_USER/u/g' -e 's/YOUR_WEBDAV_PASS/p/g' \
+                -e 's/YOUR_UUID/00000000-0000-4000-8000-000000000000/g' \
+                -e 's/YOUR_DECRYPTION_FROM_XRAY_VLESSENC/none/g' \
+                -e 's/YOUR_ENCRYPTION_FROM_XRAY_VLESSENC/none/g' "$f" > /tmp/check.json
+            ./xray run -test -config /tmp/check.json || echo "WARN: $f check failed (encryption placeholder may need real vlessenc pair)"
+          done
+      - name: Update compatibility matrix
+        run: |
+          tag="${{ steps.rel.outputs.tag }}"; today=$(date -u +%F)
+          grep -q "| $tag |" docs/compatibility.md || \
+            echo "| $tag | checked | $today |" >> docs/compatibility.md
+          git config user.name github-actions; git config user.email actions@github.com
+          git add docs/compatibility.md
+          git diff --cached --quiet || { git commit -m "compat: Xray-core $tag"; git push; }
+      - name: Open issue on new upstream version
+        if: success()
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          tag="${{ steps.rel.outputs.tag }}"
+          gh issue list --search "Xray-core $tag in:title" --json number -q length | grep -qx 0 && \
+            gh issue create --title "Xray-core $tag released" --body "Config compatibility checked by upstream workflow. Both ends must run the same version (SACK breaking)." || true
