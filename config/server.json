@@ -24,7 +24,7 @@
             "YOUR_WEBDAV_USER",
             "YOUR_WEBDAV_PASS"
           ],
-          "eagerWindowMs": 10000,
+          "eagerWindowMs": 2000,
           "sessionTtlSeconds": 300,
           "template": {
             "flatten": true,
@@ -50,7 +50,7 @@
             },
             "list": {
               "method": "PROPFIND",
-              "url": "https://YOUR_DOMAIN/dav/{folder}/",
+              "url": "https://YOUR_DOMAIN/dav/{folder}/?prefix={prefix}",
               "headers": {
                 "Depth": "1",
                 "Content-Type": "application/xml"

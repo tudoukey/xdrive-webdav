@@ -13,7 +13,7 @@ import secrets
 import shutil
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlparse, quote
+from urllib.parse import unquote, urlparse, quote, parse_qs
 
 ROOT = os.path.realpath(os.environ.get("WEBDAV_ROOT", "/opt/xdrive/store"))
 USER = os.environ.get("WEBDAV_USER", "")
@@ -26,6 +26,10 @@ MAX_PROPFIND_BODY = 64 * 1024
 DISK_RESERVE = 16 * 1024 * 1024
 CHUNK = 64 * 1024
 
+# O(1) store usage accounting (bytes of non-temp files), guarded by _USAGE_LOCK.
+_USAGE_LOCK = threading.Lock()
+_USAGE_TOTAL = 0
+
 
 def _is_tmp(name):
     """Temp files written by PUT: .<name>.part-<pid>-<rand> (plus .part-* leftovers)."""
@@ -36,10 +40,21 @@ def _store_usage(root):
     total = 0
     for dirpath, _dirs, files in os.walk(root):
         for name in files:
+            if _is_tmp(name):
+                continue
             try:
                 total += os.path.getsize(os.path.join(dirpath, name))
             except OSError:
                 pass
+    return total
+
+
+def _usage_init(root):
+    """Initialise the in-memory usage counter from disk (once at startup)."""
+    global _USAGE_TOTAL
+    total = _store_usage(root)
+    with _USAGE_LOCK:
+        _USAGE_TOTAL = total
     return total
 
 
@@ -64,8 +79,9 @@ def _safe(fn):
 
 class H(BaseHTTPRequestHandler):
     timeout = 30
-    protocol_version = "HTTP/1.0"
+    protocol_version = "HTTP/1.1"
     _responded = False
+    _body_consumed = False
 
     def log_message(self, *a):
         pass
@@ -76,7 +92,22 @@ class H(BaseHTTPRequestHandler):
 
     def handle_one_request(self):
         self._responded = False
+        self._body_consumed = False
         super().handle_one_request()
+
+    def _body_pending(self):
+        """True when the request carried a body that this handler did not read."""
+        if self._body_consumed:
+            return False
+        if self.headers.get("Transfer-Encoding"):
+            return True
+        cl = self.headers.get("Content-Length")
+        if cl is None:
+            return False
+        try:
+            return int(cl.strip()) > 0
+        except (TypeError, ValueError):
+            return True
 
     # ---------- helpers ----------
     def _auth(self):
@@ -115,6 +146,9 @@ class H(BaseHTTPRequestHandler):
         self.send_response(401)
         self.send_header("WWW-Authenticate", 'Basic realm="dav"')
         self.send_header("Content-Type", "text/plain; charset=utf-8")
+        if self._body_pending():
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -123,7 +157,7 @@ class H(BaseHTTPRequestHandler):
         body = ("%d %s\n" % (code, self.responses.get(code, ("", ""))[0])).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
-        if close:
+        if close or self._body_pending():
             self.send_header("Connection", "close")
             self.close_connection = True
         self.send_header("Content-Length", str(len(body)))
@@ -136,6 +170,10 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Type", ctype)
         for k, v in (extra or {}).items():
             self.send_header(k, v)
+        if code == 204:
+            # RFC 7230: 204 has no body and must not carry Content-Length.
+            self.end_headers()
+            return
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if body:
@@ -169,6 +207,8 @@ class H(BaseHTTPRequestHandler):
             if not chunk:
                 break
             remaining -= len(chunk)
+        if remaining == 0:
+            self._body_consumed = True
         return None
 
     # ---------- methods ----------
@@ -178,6 +218,7 @@ class H(BaseHTTPRequestHandler):
 
     @_safe
     def do_PUT(self):
+        global _USAGE_TOTAL
         if not self._auth():
             return self._deny()
         p = self._path()
@@ -212,8 +253,23 @@ class H(BaseHTTPRequestHandler):
             return self._error(500)
         if free < n + DISK_RESERVE:
             return self._error(507, close=True)
-        if QUOTA_MB > 0 and _store_usage(ROOT) + n > QUOTA_MB * 1024 * 1024:
-            return self._error(507, close=True)
+        if QUOTA_MB > 0:
+            quota = QUOTA_MB * 1024 * 1024
+            try:
+                old = os.path.getsize(p) if os.path.isfile(p) else 0
+            except OSError:
+                old = 0
+            with _USAGE_LOCK:
+                fits = _USAGE_TOTAL - old + n <= quota
+            if not fits:
+                # The tracked total can drift (e.g. files removed outside this
+                # process by cleanup.sh); rescan once so we never falsely 507.
+                real = _store_usage(ROOT)
+                with _USAGE_LOCK:
+                    _USAGE_TOTAL = real
+                    fits = real - old + n <= quota
+                if not fits:
+                    return self._error(507, close=True)
         tmp = os.path.join(parent, ".%s.part-%d-%s" % (os.path.basename(p), os.getpid(), secrets.token_hex(4)))
         try:
             with open(tmp, "wb") as f:
@@ -226,8 +282,15 @@ class H(BaseHTTPRequestHandler):
                     remaining -= len(chunk)
                 if remaining != 0:
                     raise ValueError("short body")
+                self._body_consumed = True
                 f.flush()
-            os.replace(tmp, p)
+            with _USAGE_LOCK:
+                try:
+                    old = os.path.getsize(p) if os.path.isfile(p) else 0
+                except OSError:
+                    old = 0
+                os.replace(tmp, p)
+                _USAGE_TOTAL += n - old
         except (ValueError, TimeoutError, ConnectionResetError, BrokenPipeError):
             self._cleanup(tmp)
             self.close_connection = True
@@ -265,16 +328,24 @@ class H(BaseHTTPRequestHandler):
 
     @_safe
     def do_DELETE(self):
+        global _USAGE_TOTAL
         if not self._auth():
             return self._deny()
         p = self._path()
         if p is None:
             return self._error(403)
         if os.path.isfile(p):
-            try:
-                os.remove(p)
-            except FileNotFoundError:
-                pass
+            with _USAGE_LOCK:
+                try:
+                    old = os.path.getsize(p)
+                except OSError:
+                    old = 0
+                try:
+                    os.remove(p)
+                except FileNotFoundError:
+                    old = 0
+                if old:
+                    _USAGE_TOTAL = max(0, _USAGE_TOTAL - old)
         return self._reply(204)
 
     @_safe
@@ -302,6 +373,7 @@ class H(BaseHTTPRequestHandler):
         bad = self._read_body_limit(MAX_PROPFIND_BODY)
         if bad:
             return self._error(bad[0], close=bad[1])
+        prefix = parse_qs(urlparse(self.path).query).get("prefix", [""])[0]
         items = []
         if os.path.isdir(p):
             try:
@@ -310,6 +382,10 @@ class H(BaseHTTPRequestHandler):
                 return self._error(500)
             for name in names:
                 if _is_tmp(name):
+                    continue
+                if prefix and not name.startswith(prefix):
+                    continue
+                if not os.path.isfile(os.path.join(p, name)):
                     continue
                 items.append("<D:response><D:href>/dav/%s</D:href></D:response>" % quote(name))
         elif os.path.exists(p):
@@ -347,6 +423,7 @@ class Server(ThreadingHTTPServer):
 
 if __name__ == "__main__":
     os.makedirs(ROOT, exist_ok=True)
+    _usage_init(ROOT)
     srv = Server(("127.0.0.1", PORT), H)
     try:
         srv.serve_forever()

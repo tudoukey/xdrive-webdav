@@ -53,6 +53,30 @@ def raw(port, method, path, headers=None, body=b"", half_close=False, auth=True)
     return status, hdrs, rest
 
 
+def read_response(sock, carry=b""):
+    """Read one HTTP response from an open socket; returns (status, headers, body, leftover)."""
+    buf = carry
+    while b"\r\n\r\n" not in buf:
+        chunk = sock.recv(65536)
+        if not chunk:
+            raise EOFError("connection closed")
+        buf += chunk
+    head, _, rest = buf.partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    status = int(lines[0].split()[1])
+    hdrs = {}
+    for line in lines[1:]:
+        k, _, v = line.partition(":")
+        hdrs[k.strip().lower()] = v.strip()
+    n = int(hdrs.get("content-length", "0"))
+    while len(rest) < n:
+        chunk = sock.recv(65536)
+        if not chunk:
+            break
+        rest += chunk
+    return status, hdrs, rest[:n], rest[n:]
+
+
 def req(port, method, path, body=None, headers=None, auth=True):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     h = dict(headers or {})
@@ -152,7 +176,7 @@ def main():
         text = body.decode("utf-8", "replace")
         check("PROPFIND 207 lists a.txt", st == 207 and "/dav/a.txt<" in text, text)
         check("PROPFIND hides .part- temp files", ".part-" not in text, text)
-        check("PROPFIND lists subdir", "/dav/sub<" in text, text)
+        check("PROPFIND skips subdirs", "/dav/sub<" not in text, text)
 
         # 8. PROPFIND body limits
         st, _, _ = raw(port, "PROPFIND", "/dav/xdrive-store/", headers={"Content-Length": str(64 * 1024 + 1)})
@@ -213,6 +237,100 @@ def main():
         st, _, _ = req(port, "PROPPATCH", "/dav/x", body=b"<x/>")
         check("unsupported method -> 501", st == 501, st)
         check("server still alive", req(port, "GET", "/dav/xdrive-store/big2.bin")[0] == 200)
+
+        # 15. O(1) quota counter: overwrite adjusts by delta, DELETE frees quota
+        mb = 1024 * 1024
+        check("PUT 2MB over quota (2MB already used) -> 507",
+              req(port, "PUT", "/dav/xdrive-store/q4.bin", body=b"b" * (2 * mb))[0] == 507)
+        check("DELETE big2 -> 204", req(port, "DELETE", "/dav/xdrive-store/big2.bin")[0] == 204)
+        check("PUT 3MB within quota -> 201", req(port, "PUT", "/dav/xdrive-store/q3.bin", body=b"a" * (3 * mb))[0] == 201)
+        check("PUT 2MB alongside 3MB -> 507", req(port, "PUT", "/dav/xdrive-store/q4.bin", body=b"b" * (2 * mb))[0] == 507)
+        check("overwrite same 3MB file -> 201 (delta accounting)",
+              req(port, "PUT", "/dav/xdrive-store/q3.bin", body=b"c" * (3 * mb))[0] == 201)
+        st, _, body = req(port, "GET", "/dav/xdrive-store/q3.bin")
+        check("overwritten q3 content", st == 200 and len(body) == 3 * mb and body[:1] == b"c", (st, len(body)))
+        check("DELETE q3 -> 204", req(port, "DELETE", "/dav/xdrive-store/q3.bin")[0] == 204)
+        check("PUT 3MB after DELETE -> 201 (quota restored)",
+              req(port, "PUT", "/dav/xdrive-store/q3.bin", body=b"d" * (3 * mb))[0] == 201)
+        check("PUT 1.5MB while 3MB used -> 507",
+              req(port, "PUT", "/dav/xdrive-store/q5.bin", body=b"e" * (1536 * 1024))[0] == 507)
+        check("DELETE q3 (second) -> 204", req(port, "DELETE", "/dav/xdrive-store/q3.bin")[0] == 204)
+        check("PUT 3.5MB after DELETE -> 201",
+              req(port, "PUT", "/dav/xdrive-store/q6.bin", body=b"f" * int(3.5 * mb))[0] == 201)
+        check("DELETE q6 -> 204", req(port, "DELETE", "/dav/xdrive-store/q6.bin")[0] == 204)
+
+        # 16. PROPFIND ?prefix= filtering
+        check("PUT pref_a_1", req(port, "PUT", "/dav/xdrive-store/pref_a_1.txt", body=b"1")[0] == 201)
+        check("PUT pref_a_2", req(port, "PUT", "/dav/xdrive-store/pref_a_2.txt", body=b"2")[0] == 201)
+        check("PUT pref_b_1", req(port, "PUT", "/dav/xdrive-store/pref_b_1.txt", body=b"3")[0] == 201)
+        st, _, body = req(port, "PROPFIND", "/dav/xdrive-store/?prefix=pref_a_", body=b"<propfind/>",
+                          headers={"Depth": "1"})
+        text = body.decode("utf-8", "replace")
+        check("prefix match -> only matching files",
+              st == 207 and "/dav/pref_a_1.txt<" in text and "/dav/pref_a_2.txt<" in text
+              and "/dav/pref_b_1.txt<" not in text and "/dav/b.bin<" not in text, text)
+        st, _, body = req(port, "PROPFIND", "/dav/xdrive-store/?prefix=nomatch_", body=b"<propfind/>",
+                          headers={"Depth": "1"})
+        check("prefix no match -> 207 empty multistatus",
+              st == 207 and b"<D:multistatus" in body and b"<D:response>" not in body, body)
+        st, _, body = req(port, "PROPFIND", "/dav/xdrive-store/?prefix=", body=b"<propfind/>",
+                          headers={"Depth": "1"})
+        text = body.decode("utf-8", "replace")
+        check("empty prefix lists all files", "/dav/pref_a_1.txt<" in text and "/dav/pref_b_1.txt<" in text, text)
+        st, _, body = req(port, "PROPFIND", "/dav/xdrive-store/", body=b"<propfind/>", headers={"Depth": "1"})
+        text = body.decode("utf-8", "replace")
+        check("no prefix lists all files", "/dav/pref_a_1.txt<" in text and "/dav/pref_b_1.txt<" in text
+              and "/dav/sub<" not in text and ".part-" not in text, text)
+        st, _, body = req(port, "PROPFIND", "/dav/xdrive-store/?prefix=pref_", body=b"<propfind/>",
+                          headers={"Depth": "1"})
+        text = body.decode("utf-8", "replace")
+        check("prefix pref_ matches 3 files", text.count("<D:response>") == 3, text)
+        st, _, body = req(port, "PROPFIND", "/dav/xdrive-store/?prefix=sub", body=b"<propfind/>",
+                          headers={"Depth": "1"})
+        text = body.decode("utf-8", "replace")
+        check("prefix excludes directories", st == 207 and "/dav/sub<" not in text, text)
+
+        # 17. HTTP/1.1 Keep-Alive: several requests over one TCP connection
+        s = socket.create_connection(("127.0.0.1", port), timeout=10)
+        try:
+            s.sendall(("PUT /dav/xdrive-store/ka.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                       "Authorization: Basic %s\r\nContent-Length: 3\r\n\r\nabc" % AUTH).encode())
+            st1, h1, b1, extra = read_response(s)
+            check("Keep-Alive 1st PUT -> 201", st1 == 201 and b1 == b"" and extra == b"", (st1, b1, extra))
+            check("Keep-Alive 1st stays open", h1.get("connection", "").lower() != "close", h1)
+            s.sendall(("DELETE /dav/xdrive-store/ka.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                       "Authorization: Basic %s\r\nContent-Length: 0\r\n\r\n" % AUTH).encode())
+            st2, h2, b2, extra = read_response(s)
+            check("Keep-Alive 2nd DELETE -> 204 no body", st2 == 204 and b2 == b"" and extra == b"", (st2, b2, extra))
+            check("Keep-Alive 204 has no Content-Length", "content-length" not in h2, h2)
+            s.sendall(("PROPFIND /dav/xdrive-store/ HTTP/1.1\r\nHost: 127.0.0.1\r\nDepth: 1\r\n"
+                       "Authorization: Basic %s\r\nContent-Length: 0\r\n\r\n" % AUTH).encode())
+            st3, h3, b3, extra = read_response(s)
+            check("Keep-Alive 3rd PROPFIND -> 207", st3 == 207 and b"<D:multistatus" in b3, (st3, b3[:80]))
+            s.sendall(("OPTIONS /dav/ HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic %s\r\n"
+                       "Connection: close\r\n\r\n" % AUTH).encode())
+            st4, h4, b4, extra = read_response(s)
+            check("Keep-Alive 4th OPTIONS -> 200", st4 == 200, (st4, h4))
+            s.settimeout(5)
+            check("Connection: close closes socket", s.recv(1) == b"")
+        finally:
+            s.close()
+
+        # 18. Error path with unread request body closes connection
+        s = socket.create_connection(("127.0.0.1", port), timeout=10)
+        try:
+            s.sendall(("PUT /dav/xdrive-store/zb.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                       "Authorization: Basic %s\r\nContent-Length: 0\r\n\r\n" % AUTH).encode())
+            check("Keep-Alive setup PUT zb -> 201", read_response(s)[0] == 201)
+            s.sendall(("PUT /dav/xdrive-store/zb.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                       "Content-Length: 3\r\n\r\nabc").encode())
+            st2, h2, _, _ = read_response(s)
+            check("unread body error -> 401 + Connection: close",
+                  st2 == 401 and h2.get("connection", "").lower() == "close", (st2, h2))
+            s.settimeout(5)
+            check("401 with pending body closes socket", s.recv(1) == b"")
+        finally:
+            s.close()
     finally:
         proc.terminate()
         try:
