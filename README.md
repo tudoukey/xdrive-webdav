@@ -73,8 +73,9 @@ sh scripts/install-openwrt.sh
 绕过原理（与 OpenClash 等透明代理共存，不用互斥切换，也不依赖具体插件）：
 
 - outbound `sockopt.mark=22628`（0x5844，自有标记）+ `domainStrategy: ForceIP`；
-- `ip rule add fwmark 0x5844 lookup main priority 100`（v4+v6，持久化脚本 `/etc/xdrive-bypass.sh` 挂 firewall include）让带标记流量走主路由表，绕过 TUN/透明代理捕获；
+- `ip rule add fwmark 0x5844 lookup main priority 100`（v4+v6，持久化脚本 `/etc/xdrive-bypass.sh` 幂等、已存在不重复加）让带标记流量走主路由表，绕过 TUN/透明代理捕获；OpenWrt 22.03+ 的 `fw4` 不再自动执行旧 `fw3` 的 firewall include，改由 `/etc/init.d/xdrive-client` 启动时主动执行；`init.d` 自动探测 xray 路径（`/usr/bin/xray` → `/usr/local/bin/xray` → PATH）；
 - DNS 漏点：只打 mark 不够，Go 解析器查域名不带标记，会被透明代理 DNS 劫持拿到假地址，带标记直连假地址就超时，表现为时通时不通。`ForceIP` 让 Xray 内部解析后以 IP 拨号，堵住这个漏点。冷启动首发可能超时，热连正常。
+- OpenClash 旁挂：`openwrt/openclash-snippet.yaml` 是可粘贴进 OpenClash 的 `proxies` / `proxy-groups` 片段（`xDrive-冷备` socks5 `127.0.0.1:10808` + fallback 冷备组），socks 默认只监听 `127.0.0.1:10808`，给本机 OpenClash 旁挂最安全。
 
 ## Windows（v2rayN）
 

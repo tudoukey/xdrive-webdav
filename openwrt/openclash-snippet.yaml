@@ -1,0 +1,35 @@
+# xdrive-webdav · OpenClash 旁挂片段（把 xdrive-client 当冷备节点）
+#
+# 用法：把 proxies 里的 xDrive-冷备 并入 OpenClash 配置的 proxies: 段，
+# 把 proxy-groups 里的「冷备」组并入 proxy-groups: 段，并把「主节点A / 主节点B」
+# 换成你现有的主节点或主组名；也可把本组挂到你现有策略组的末尾或 rules 兜底。
+# （本文件是片段示例，单独 yaml.safe_load 合法；整段粘进已有配置时注意不要产生重复顶层键。）
+#
+# 前提与原理：
+# - 旁路由已跑 xdrive-client，socks5 只监听 127.0.0.1:10808（openwrt/client.json 默认）。
+# - xdrive-client 出站带 sockopt.mark=22628（0x5844）+ domainStrategy: ForceIP，
+#   且 /etc/xdrive-bypass.sh 已加 `ip rule add fwmark 0x5844 lookup main priority 100`；
+#   于是 xray 自己出站的流量带 mark 走主路由表，不会被 OpenClash 的 TUN / 透明代理
+#   二次捕获，避免「OpenClash → xDrive → OpenClash」回环。OpenClash 只是访问本机
+#   127.0.0.1:10808 入站，不在 mark 范围内，所以能正常把流量交给 xdrive-client。
+# - 建议只当冷备：主节点全挂时才 fallback 到它（XDRIVE 实测约 1 MB/s、秒级 RTT，不适合视频）。
+# - server 写 127.0.0.1 仅本机可用；不要把 10808 监听改成公网或暴露给局域网。
+
+proxies:
+  - name: xDrive-冷备
+    type: socks5
+    server: 127.0.0.1
+    port: 10808
+    udp: true
+
+proxy-groups:
+  # 按顺序测活，排在前面且存活的节点优先；全挂才落到最后一个 xDrive-冷备。
+  - name: 冷备
+    type: fallback
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    lazy: true
+    proxies:
+      - 主节点A
+      - 主节点B
+      - xDrive-冷备
