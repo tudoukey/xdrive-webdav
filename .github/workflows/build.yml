@@ -21,4 +21,3 @@ jobs:
         run: tar --exclude=.git --exclude=__pycache__ --exclude='*/__pycache__' -czf xdrive-webdav.tar.gz README.md config scripts systemd caddy docs openwrt windows
       - uses: actions/upload-artifact@v7
         with: {name: xdrive-webdav, path: xdrive-webdav.tar.gz}
-
