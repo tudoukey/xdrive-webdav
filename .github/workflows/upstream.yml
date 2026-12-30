@@ -14,6 +14,7 @@ jobs:
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           tag=$(gh api repos/XTLS/Xray-core/releases/latest -q .tag_name)
+          case "$tag" in ""|*[!A-Za-z0-9._-]*) echo "unexpected release tag: $tag" >&2; exit 1;; esac
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           curl -fsSL -o xray.zip "https://github.com/XTLS/Xray-core/releases/download/$tag/Xray-linux-64.zip"
           unzip -o -q xray.zip xray && chmod +x xray
@@ -40,8 +41,13 @@ jobs:
       # Only reached when validation above passed; a failed check fails the
       # job before this step, so the matrix records the real result.
       - name: Update compatibility matrix
+        env:
+          REL_TAG: ${{ steps.rel.outputs.tag }}
         run: |
-          tag="${{ steps.rel.outputs.tag }}"; today=$(date -u +%F)
+          set -euo pipefail
+          tag="$REL_TAG"
+          case "$tag" in ""|*[!A-Za-z0-9._-]*) echo "unexpected release tag: $tag" >&2; exit 1;; esac
+          today=$(date -u +%F)
           grep -v -F "| $tag |" docs/compatibility.md > /tmp/compatibility.md || true
           echo "| $tag | passed | $today |" >> /tmp/compatibility.md
           mv /tmp/compatibility.md docs/compatibility.md
@@ -50,8 +56,11 @@ jobs:
           git diff --cached --quiet || { git commit -m "compat: Xray-core $tag"; git push; }
       - name: Open issue on new upstream version
         if: success()
-        env: {GH_TOKEN: "${{ github.token }}"}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REL_TAG: ${{ steps.rel.outputs.tag }}
         run: |
-          tag="${{ steps.rel.outputs.tag }}"
+          tag="$REL_TAG"
+          case "$tag" in ""|*[!A-Za-z0-9._-]*) echo "unexpected release tag: $tag" >&2; exit 1;; esac
           gh issue list --search "Xray-core $tag in:title" --json number -q length | grep -qx 0 &&
           gh issue create --title "Xray-core $tag released" --body "Config compatibility checked by upstream workflow." || true
