@@ -1,7 +1,0 @@
-{
-	"luci-app-xdrive": {
-		"description": "Grant access to XDRIVE toggle",
-		"read": { "ubus": {}, "uci": [] },
-		"write": { "ubus": {}, "uci": [] }
-	}
-}

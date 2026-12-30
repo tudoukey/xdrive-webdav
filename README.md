@@ -7,7 +7,7 @@ Xray **XDRIVE** 自建 WebDAV 存储后端方案：客户端与服务端永不�
 XDRIVE 是 Xray 的存储传输（见 [XTLS/Xray-core](https://github.com/XTLS/Xray-core)）。官方主打 Google Drive，template 后端可接任意 HTTP API。本方案用 template 接自建 WebDAV：
 
 ```
-客户端 (旁路由/手机)                CDN                VPS
+客户端 (Windows/手机)                CDN                VPS
   Xray client ──HTTPS──► 域名轮换池 ──► Caddy ──► WebDAV (127.0.0.1)
                                                       ▲
   轮询 GET/PROPFIND                                   │ 本机轮询
@@ -39,7 +39,7 @@ XDRIVE 是 Xray 的存储传输（见 [XTLS/Xray-core](https://github.com/XTLS/X
 - 同机客户端走 WebDAV HTTP：冷启动约 1.0–1.2s，热会话约 0.83s，下载 1MiB 约 1.0–1.3 MB/s。
 - 经 CDN 暴露后：冷启动 1.48s，热会话 0.98s，下载约 1.03 MB/s；错密码负对照 401。
 - 轮询压测 33.9 次/秒 PROPFIND，WebDAV 占单核 CPU 8%。
-- 未核实：ECH 是否真生效（SNI 可能明文）、旁路由真实延迟。
+- 未核实：ECH 是否真生效（SNI 可能明文）。
 
 ## 适用场景
 
@@ -59,24 +59,6 @@ sudo bash scripts/deploy.sh
 
 客户端：改 `config/client.json` 占位符（域名、账号密码、UUID、encryption），Xray 版本必须与服务端一致（SACK breaking）。
 
-## 旁路由一键安装
-
-OpenWrt 旁路由换设备一条命令装好整套（Xray 客户端 + LuCI 开关页 + 透明代理绕过）：
-
-```sh
-git clone https://github.com/tudoukey/xdrive-webdav && cd xdrive-webdav
-sh scripts/install-openwrt.sh
-```
-
-脚本幂等可重复跑：检测 xray 二进制、装文件到对应路径、生成 `/etc/xdrive-client.json`（已存在不覆盖；新生成的是占位模板，要填 template host/凭据/UUID/encryption）、chmod 600、服务开机自启、挂 firewall include。装完 LuCI「服务」栏多一项「Xray」开关页（无密码，局域网内可开关），socks 在 10808。xray 版本必须与服务端一致。
-
-绕过原理（与 OpenClash 等透明代理共存，不用互斥切换，也不依赖具体插件）：
-
-- outbound `sockopt.mark=22628`（0x5844，自有标记）+ `domainStrategy: ForceIP`；
-- `ip rule add fwmark 0x5844 lookup main priority 100`（v4+v6，持久化脚本 `/etc/xdrive-bypass.sh` 幂等、已存在不重复加）让带标记流量走主路由表，绕过 TUN/透明代理捕获；OpenWrt 22.03+ 的 `fw4` 不再自动执行旧 `fw3` 的 firewall include，改由 `/etc/init.d/xdrive-client` 启动时主动执行；`init.d` 自动探测 xray 路径（`/usr/bin/xray` → `/usr/local/bin/xray` → PATH）；
-- DNS 漏点：只打 mark 不够，Go 解析器查域名不带标记，会被透明代理 DNS 劫持拿到假地址，带标记直连假地址就超时，表现为时通时不通。`ForceIP` 让 Xray 内部解析后以 IP 拨号，堵住这个漏点。冷启动首发可能超时，热连正常。
-- OpenClash 旁挂：`openwrt/openclash-snippet.yaml` 是可粘贴进 OpenClash 的 `proxies` / `proxy-groups` 片段（`xDrive-冷备` socks5 `127.0.0.1:10808` + fallback 冷备组），socks 默认只监听 `127.0.0.1:10808`，给本机 OpenClash 旁挂最安全。
-
 ## Windows（v2rayN）
 
 Windows 端只走 v2rayN 自定义配置导入，模板 `windows/client.json`（socks 入站 `127.0.0.1:10808`，VLESS+XDRIVE template 出站）。
@@ -89,7 +71,7 @@ Windows 端只走 v2rayN 自定义配置导入，模板 `windows/client.json`（
 
 内核版本：XDRIVE 需新版 Xray 内核，且客户端与服务端版本必须一致（SACK breaking，服务端实测 26.12.22）。核对方法：v2rayN「检查更新」里看 Xray 内核版本并更新到与服务端一致；或在 v2rayN 目录下对内核可执行文件跑 `xray version`。
 
-mark 说明：Windows 不支持 SO_MARK。实证 Xray-core 源码 `transport/internet/sockopt_windows.go`（HEAD cfae032，2026-12-27）出站 sockopt 处理里根本不读 `Mark` 字段，配置带 mark 也只是被静默忽略、不报错。旁路由那套 mark 绕过是 Linux 专用，Windows 模板已去掉 mark，只保留 `domainStrategy: ForceIP`。
+mark 说明：Windows 不支持 SO_MARK。实证 Xray-core 源码 `transport/internet/sockopt_windows.go`（HEAD cfae032，2026-12-27）出站 sockopt 处理里根本不读 `Mark` 字段，配置带 mark 也只是被静默忽略、不报错。Windows 模板已去掉 mark，只保留 `domainStrategy: ForceIP`。
 
 ## 自动化
 
@@ -106,7 +88,6 @@ GitHub Actions 全自动，成功静默、失败通知：
 - `systemd/` 单元文件
 - `caddy/` 反代 + no-store 片段
 - `docs/` 兼容矩阵、域名清单
-- `openwrt/` 旁路由整套：cgi 开关页、LuCI menu/acl/view、procd init、绕过脚本、客户端占位模板
 - `windows/` v2rayN 自定义配置导入占位模板
 
 ## 域名轮换（被封时）
@@ -116,4 +97,4 @@ GitHub Actions 全自动，成功静默、失败通知：
 3. 客户端 `config/client.json` 模板 URL 域名同步替换，重启客户端。
 4. 实测：无认证请求应 401、带认证 PUT/GET/DELETE 全通、客户端出网 200 后再弃旧域名。
 
-未核实项：ECH 客户端是否启用（SNI 可能明文）、旁路由家宽真实延迟、免费后缀大陆直连（探测在境外）。
+未核实项：ECH 客户端是否启用（SNI 可能明文）、免费后缀大陆直连（探测在境外）。
