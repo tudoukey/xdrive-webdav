@@ -11,10 +11,14 @@ jobs:
       - uses: actions/checkout@v7
       - name: Lint scripts and validate JSON
         run: |
-          python3 -m py_compile scripts/webdav.py scripts/fetch-domains.py
+          python3 -m py_compile scripts/webdav.py scripts/fetch-domains.py scripts/test-webdav.py
           bash -n scripts/deploy.sh scripts/clean-store.sh
-          python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('config/*.json')]"
+          sh -n scripts/install-openwrt.sh openwrt/xdrive-bypass.sh openwrt/cgi-bin/xdrive openwrt/init.d/xdrive-client
+          python3 -c "import json,glob; [json.load(open(f, encoding='utf-8')) for f in glob.glob('**/*.json', recursive=True)]"
+      - name: Self-test webdav.py
+        run: python3 scripts/test-webdav.py
       - name: Package tarball
-        run: tar --exclude=.git --exclude=__pycache__ --exclude='*/__pycache__' -czf xdrive-webdav.tar.gz README.md config scripts systemd caddy docs
+        run: tar --exclude=.git --exclude=__pycache__ --exclude='*/__pycache__' -czf xdrive-webdav.tar.gz README.md config scripts systemd caddy docs openwrt windows
       - uses: actions/upload-artifact@v7
         with: {name: xdrive-webdav, path: xdrive-webdav.tar.gz}
+
