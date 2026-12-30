@@ -58,6 +58,15 @@ def _usage_init(root):
     return total
 
 
+class _PutError(Exception):
+    """Abort a PUT with an HTTP status; close the connection if body is unread."""
+
+    def __init__(self, code, close=False):
+        super().__init__(code)
+        self.code = code
+        self.close = close
+
+
 def _safe(fn):
     """Wrap a do_* handler so no exception escapes with a traceback."""
     def wrapper(self):
@@ -211,6 +220,45 @@ class H(BaseHTTPRequestHandler):
             self._body_consumed = True
         return None
 
+    def _read_chunked(self, f):
+        """Decode an HTTP/1.1 chunked request body into f; return bytes written.
+
+        Raises _PutError on malformed framing or when MAX_PUT is exceeded.
+        """
+        total = 0
+        hexdigits = b"0123456789abcdefABCDEF"
+        while True:
+            line = self.rfile.readline(1024)
+            if not line.endswith(b"\n"):
+                raise _PutError(400, True)
+            size_str = line.split(b";", 1)[0].strip()
+            if not size_str or any(c not in hexdigits for c in size_str):
+                raise _PutError(400, True)
+            size = int(size_str, 16)
+            if size == 0:
+                # Consume the optional trailer section up to the blank line.
+                for _ in range(100):
+                    tline = self.rfile.readline(8192)
+                    if not tline or not tline.endswith(b"\n"):
+                        raise _PutError(400, True)
+                    if tline in (b"\r\n", b"\n"):
+                        break
+                else:
+                    raise _PutError(400, True)
+                return total
+            if total + size > MAX_PUT:
+                raise _PutError(413, True)
+            remaining = size
+            while remaining > 0:
+                chunk = self.rfile.read(min(CHUNK, remaining))
+                if not chunk:
+                    raise _PutError(400, True)
+                f.write(chunk)
+                remaining -= len(chunk)
+                total += len(chunk)
+            if self.rfile.read(2) != b"\r\n":
+                raise _PutError(400, True)
+
     # ---------- methods ----------
     @_safe
     def do_OPTIONS(self):
@@ -227,17 +275,25 @@ class H(BaseHTTPRequestHandler):
         raw_path = unquote(urlparse(self.path).path)
         if raw_path.endswith("/") or os.path.isdir(p):
             return self._error(405)
+        te_tokens = [t.strip().lower() for t in self.headers.get("Transfer-Encoding", "").split(",") if t.strip()]
+        is_chunked = "chunked" in te_tokens
         cl = self.headers.get("Content-Length")
-        if cl is None:
-            return self._error(411, close=bool(self.headers.get("Transfer-Encoding")))
-        try:
-            n = int(cl.strip())
-        except (TypeError, ValueError):
-            return self._error(400)
-        if n < 0:
-            return self._error(400)
-        if n > MAX_PUT:
-            return self._error(413, close=True)
+        n = 0
+        close_after = False
+        if not is_chunked:
+            if cl is not None:
+                try:
+                    n = int(cl.strip())
+                except (TypeError, ValueError):
+                    return self._error(400)
+                if n < 0:
+                    return self._error(400)
+                if n > MAX_PUT:
+                    return self._error(413, close=True)
+            elif te_tokens:
+                # Non-chunked Transfer-Encoding without a length: treat as an
+                # empty body, but framing is unknown so don't reuse the socket.
+                close_after = True
         parent = os.path.dirname(p)
         try:
             os.makedirs(parent, exist_ok=True)
@@ -253,7 +309,7 @@ class H(BaseHTTPRequestHandler):
             return self._error(500)
         if free < n + DISK_RESERVE:
             return self._error(507, close=True)
-        if QUOTA_MB > 0:
+        if not is_chunked and QUOTA_MB > 0:
             quota = QUOTA_MB * 1024 * 1024
             try:
                 old = os.path.getsize(p) if os.path.isfile(p) else 0
@@ -273,24 +329,50 @@ class H(BaseHTTPRequestHandler):
         tmp = os.path.join(parent, ".%s.part-%d-%s" % (os.path.basename(p), os.getpid(), secrets.token_hex(4)))
         try:
             with open(tmp, "wb") as f:
-                remaining = n
-                while remaining > 0:
-                    chunk = self.rfile.read(min(CHUNK, remaining))
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    remaining -= len(chunk)
-                if remaining != 0:
-                    raise ValueError("short body")
-                self._body_consumed = True
+                if is_chunked:
+                    total = self._read_chunked(f)
+                    self._body_consumed = True
+                else:
+                    remaining = n
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(CHUNK, remaining))
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        remaining -= len(chunk)
+                    if remaining != 0:
+                        raise ValueError("short body")
+                    self._body_consumed = True
+                    total = n
                 f.flush()
+            if is_chunked and QUOTA_MB > 0:
+                quota = QUOTA_MB * 1024 * 1024
+                try:
+                    old = os.path.getsize(p) if os.path.isfile(p) else 0
+                except OSError:
+                    old = 0
+                with _USAGE_LOCK:
+                    fits = _USAGE_TOTAL - old + total <= quota
+                if not fits:
+                    real = _store_usage(ROOT)
+                    with _USAGE_LOCK:
+                        _USAGE_TOTAL = real
+                        fits = real - old + total <= quota
+                    if not fits:
+                        self._cleanup(tmp)
+                        return self._error(507)
             with _USAGE_LOCK:
                 try:
                     old = os.path.getsize(p) if os.path.isfile(p) else 0
                 except OSError:
                     old = 0
                 os.replace(tmp, p)
-                _USAGE_TOTAL += n - old
+                _USAGE_TOTAL += total - old
+        except _PutError as e:
+            self._cleanup(tmp)
+            if e.close:
+                self.close_connection = True
+            return self._error(e.code, close=e.close)
         except (ValueError, TimeoutError, ConnectionResetError, BrokenPipeError):
             self._cleanup(tmp)
             self.close_connection = True
@@ -300,6 +382,9 @@ class H(BaseHTTPRequestHandler):
             if getattr(e, "errno", None) == 28:  # ENOSPC
                 return self._error(507, close=True)
             return self._error(500)
+        if close_after:
+            self.close_connection = True
+            return self._reply(201, extra={"Connection": "close"})
         return self._reply(201)
 
     @_safe

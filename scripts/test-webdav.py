@@ -144,9 +144,13 @@ def main():
         check("GET www-authenticate on 401", "www-authenticate" in req(port, "GET", "/dav/x", auth=False)[1])
 
         # 4. Content-Length handling
-        st, hs, _ = raw(port, "PUT", "/dav/xdrive-store/nocl.txt")
-        check("PUT missing Content-Length -> 411", st == 411, st)
-        check("missing CL did not write file", not os.path.exists(os.path.join(root, "xdrive-store", "nocl.txt")))
+        st, hs, body = raw(port, "PUT", "/dav/xdrive-store/nocl.txt")
+        check("PUT missing Content-Length -> 201", st == 201, st)
+        check("missing CL creates empty file",
+              os.path.isfile(os.path.join(root, "xdrive-store", "nocl.txt"))
+              and os.path.getsize(os.path.join(root, "xdrive-store", "nocl.txt")) == 0)
+        st, _, body = req(port, "GET", "/dav/xdrive-store/nocl.txt")
+        check("missing CL GET empty body", st == 200 and body == b"", (st, body))
         st, _, _ = raw(port, "PUT", "/dav/xdrive-store/bad.txt", headers={"Content-Length": "abc"})
         check("PUT non-numeric Content-Length -> 400", st == 400, st)
         st, _, _ = raw(port, "PUT", "/dav/xdrive-store/bad.txt", headers={"Content-Length": "-5"})
@@ -154,6 +158,51 @@ def main():
         st, hs, _ = raw(port, "PUT", "/dav/xdrive-store/big.bin", headers={"Content-Length": str(16 * 1024 * 1024 + 1)})
         check("PUT > 16MB -> 413", st == 413, st)
         check("413 has Connection: close", hs.get("connection", "").lower() == "close", hs)
+
+        # 4b. Transfer-Encoding: chunked
+        st, _, _ = raw(port, "PUT", "/dav/xdrive-store/chunk_empty.txt",
+                       headers={"Transfer-Encoding": "chunked"}, body=b"0\r\n\r\n")
+        check("chunked empty PUT -> 201", st == 201, st)
+        st, _, body = req(port, "GET", "/dav/xdrive-store/chunk_empty.txt")
+        check("chunked empty GET empty body", st == 200 and body == b"", (st, body))
+
+        single = b"Hello, chunked!"
+        chunked_body = ("%x\r\n" % len(single)).encode() + single + b"\r\n0\r\n\r\n"
+        st, _, _ = raw(port, "PUT", "/dav/xdrive-store/chunk_single.txt",
+                       headers={"Transfer-Encoding": "chunked"}, body=chunked_body)
+        check("chunked single-chunk PUT -> 201", st == 201, st)
+        st, _, body = req(port, "GET", "/dav/xdrive-store/chunk_single.txt")
+        check("chunked single-chunk GET matches", st == 200 and body == single, (st, body))
+
+        payload = b"chunk-one-" + b"x" * 5000 + b"-chunk-two-" + b"y" * 3000
+        parts = [payload[:6], payload[6:4100], payload[4100:]]
+        multi = b"".join(("%x;ext=1\r\n" % len(part)).encode() + part + b"\r\n" for part in parts)
+        multi += b"0\r\nX-Trailer: yes\r\n\r\n"
+        st, _, _ = raw(port, "PUT", "/dav/xdrive-store/chunk_multi.bin",
+                       headers={"Transfer-Encoding": "Chunked"}, body=multi)
+        check("chunked multi-chunk PUT (mixed-case TE, ext, trailer) -> 201", st == 201, st)
+        st, _, body = req(port, "GET", "/dav/xdrive-store/chunk_multi.bin")
+        check("chunked multi-chunk GET byte-identical", st == 200 and body == payload, (st, len(body)))
+
+        st, hs, _ = raw(port, "PUT", "/dav/xdrive-store/chunk_big.bin",
+                        headers={"Transfer-Encoding": "chunked"},
+                        body=("%x\r\n" % (16 * 1024 * 1024 + 1)).encode())
+        check("chunked over single-file limit -> 413", st == 413, st)
+        check("chunked 413 has Connection: close", hs.get("connection", "").lower() == "close", hs)
+        check("chunked 413 left no file", not os.path.exists(os.path.join(root, "xdrive-store", "chunk_big.bin")))
+        leftovers = [n for n in os.listdir(os.path.join(root, "xdrive-store")) if ".part-" in n]
+        check("chunked 413 left no temp", not leftovers, leftovers)
+
+        st, hs, _ = raw(port, "PUT", "/dav/xdrive-store/chunk_bad.txt",
+                        headers={"Transfer-Encoding": "chunked"}, body=b"zz\r\nabc\r\n0\r\n\r\n")
+        check("chunked bad size -> 400", st == 400, st)
+        st, _, _ = raw(port, "PUT", "/dav/xdrive-store/chunk_bad2.txt",
+                       headers={"Transfer-Encoding": "chunked"}, body=b"3\r\nabcX\r\n0\r\n\r\n")
+        check("chunked missing CRLF -> 400", st == 400, st)
+        leftovers = [n for n in os.listdir(os.path.join(root, "xdrive-store")) if ".part-" in n]
+        check("chunked bad frames left no temp or target",
+              not leftovers and not os.path.exists(os.path.join(root, "xdrive-store", "chunk_bad.txt"))
+              and not os.path.exists(os.path.join(root, "xdrive-store", "chunk_bad2.txt")), leftovers)
 
         # 5. short body -> 400, no file, no temp leftovers
         st, _, _ = raw(port, "PUT", "/dav/xdrive-store/short.txt", headers={"Content-Length": "100"},
