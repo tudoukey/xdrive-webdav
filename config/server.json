@@ -18,7 +18,7 @@
       "streamSettings": {
         "network": "xdrive",
         "xdriveSettings": {
-          "remoteFolder": "xdrive-store",
+          "endpoint": "xdrive-store",
           "service": "template",
           "secrets": [
             "YOUR_WEBDAV_USER",

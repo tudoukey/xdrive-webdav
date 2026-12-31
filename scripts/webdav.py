@@ -28,7 +28,16 @@ CHUNK = 64 * 1024
 
 # O(1) store usage accounting (bytes of non-temp files), guarded by _USAGE_LOCK.
 _USAGE_LOCK = threading.Lock()
+# Serialize quota-affecting requests across their full read/write/replace lifecycle.
+# A check-only lock is insufficient: concurrent uploads can both pass before either commits.
+_PUT_LOCK = threading.Lock()
 _USAGE_TOTAL = 0
+
+def _quota_serialized(fn):
+    def wrapped(self, *args, **kwargs):
+        with _PUT_LOCK:
+            return fn(self, *args, **kwargs)
+    return wrapped
 
 
 def _is_tmp(name):
@@ -265,6 +274,7 @@ class H(BaseHTTPRequestHandler):
         self._reply(200, extra={"DAV": "1", "Allow": "OPTIONS,GET,PUT,DELETE,PROPFIND,MKCOL"})
 
     @_safe
+    @_quota_serialized
     def do_PUT(self):
         global _USAGE_TOTAL
         if not self._auth():
@@ -309,23 +319,6 @@ class H(BaseHTTPRequestHandler):
             return self._error(500)
         if free < n + DISK_RESERVE:
             return self._error(507, close=True)
-        if not is_chunked and QUOTA_MB > 0:
-            quota = QUOTA_MB * 1024 * 1024
-            try:
-                old = os.path.getsize(p) if os.path.isfile(p) else 0
-            except OSError:
-                old = 0
-            with _USAGE_LOCK:
-                fits = _USAGE_TOTAL - old + n <= quota
-            if not fits:
-                # The tracked total can drift (e.g. files removed outside this
-                # process by cleanup.sh); rescan once so we never falsely 507.
-                real = _store_usage(ROOT)
-                with _USAGE_LOCK:
-                    _USAGE_TOTAL = real
-                    fits = real - old + n <= quota
-                if not fits:
-                    return self._error(507, close=True)
         tmp = os.path.join(parent, ".%s.part-%d-%s" % (os.path.basename(p), os.getpid(), secrets.token_hex(4)))
         try:
             with open(tmp, "wb") as f:
@@ -345,7 +338,7 @@ class H(BaseHTTPRequestHandler):
                     self._body_consumed = True
                     total = n
                 f.flush()
-            if is_chunked and QUOTA_MB > 0:
+            if QUOTA_MB > 0:
                 quota = QUOTA_MB * 1024 * 1024
                 try:
                     old = os.path.getsize(p) if os.path.isfile(p) else 0
@@ -354,6 +347,7 @@ class H(BaseHTTPRequestHandler):
                 with _USAGE_LOCK:
                     fits = _USAGE_TOTAL - old + total <= quota
                 if not fits:
+                    # External cleanup can make the in-memory counter stale.
                     real = _store_usage(ROOT)
                     with _USAGE_LOCK:
                         _USAGE_TOTAL = real
@@ -412,6 +406,7 @@ class H(BaseHTTPRequestHandler):
             shutil.copyfileobj(f, self.wfile, CHUNK)
 
     @_safe
+    @_quota_serialized
     def do_DELETE(self):
         global _USAGE_TOTAL
         if not self._auth():

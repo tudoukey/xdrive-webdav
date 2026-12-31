@@ -51,11 +51,31 @@ XDRIVE 是 Xray 的存储传输（见 [XTLS/Xray-core](https://github.com/XTLS/X
 
 服务端（VPS）：
 
+1. 先安装 Xray-core，并确认其版本与客户端完全一致（当前双方已验证为 26.12.31）。
+2. 在仓库目录执行部署脚本：
+
 ```bash
 sudo bash scripts/deploy.sh
 ```
 
-脚本生成凭据、装 WebDAV + Xray 服务端 systemd 单元、备份只留最新一份。之后把域名指向 VPS 并套 CDN，Caddy 片段见 `caddy/`。
+脚本生成凭据、创建低权限 `xdrive` 系统用户、设置存储目录权限，并安装 WebDAV 与清理任务的 systemd 单元。WebDAV 只以 `xdrive` 用户运行，写权限限制在 `/opt/xdrive/store`；Xray 服务仍由 systemd 以 root 启动。
+
+3. 填写服务端配置并安装到运行目录：
+
+```bash
+sudo install -m 600 config/server.json /opt/xdrive/server.json
+sudoedit /opt/xdrive/server.json
+```
+
+将域名、UUID、WebDAV 用户密码及 Xray `vlessenc` 生成的加密字段替换为真实值。确认配置通过本机校验后启动 Xray：
+
+```bash
+sudo xray run -test -config /opt/xdrive/server.json
+sudo systemctl enable --now xdrive-server.service
+sudo systemctl status xdrive-webdav.service xdrive-server.service --no-pager
+```
+
+最后把域名指向 VPS 并套 CDN，Caddy 片段见 `caddy/`。不要把包含凭据的配置文件提交到仓库。
 
 客户端：改 `config/client.json` 占位符（域名、账号密码、UUID、encryption），Xray 版本必须与服务端一致（SACK breaking）。
 
@@ -69,7 +89,7 @@ Windows 端只走 v2rayN 自定义配置导入，模板 `windows/client.json`（
 2. v2rayN 主界面「服务器」菜单 →「添加自定义配置」，备注随便填，核心选 Xray，浏览选中填好的 JSON 文件保存。
 3. 选中该条目设为活动服务器。自定义配置完全按文件运行，v2rayN 的设置功能对它不生效；系统代理要手动指向 `127.0.0.1:10808`（socks），或在配置里改入站端口与 v2rayN 监听端口一致。
 
-内核版本：XDRIVE 需新版 Xray 内核，且客户端与服务端版本必须一致（SACK breaking，服务端实测 26.12.22）。核对方法：v2rayN「检查更新」里看 Xray 内核版本并更新到与服务端一致；或在 v2rayN 目录下对内核可执行文件跑 `xray version`。
+内核版本：XDRIVE 需新版 Xray 内核，且客户端与服务端版本必须一致（SACK breaking，客户端与服务端已验证升级至 26.12.31（2026-12-31））。核对方法：v2rayN「检查更新」里看 Xray 内核版本并更新到与服务端一致；或在 v2rayN 目录下对内核可执行文件跑 `xray version`。
 
 mark 说明：Windows 不支持 SO_MARK。实证 Xray-core 源码 `transport/internet/sockopt_windows.go`（HEAD cfae032，2026-12-27）出站 sockopt 处理里根本不读 `Mark` 字段，配置带 mark 也只是被静默忽略、不报错。Windows 模板已去掉 mark，只保留 `domainStrategy: ForceIP`。
 
@@ -77,7 +97,7 @@ mark 说明：Windows 不支持 SO_MARK。实证 Xray-core 源码 `transport/int
 
 GitHub Actions 全自动，成功静默、失败通知：
 
-1. `upstream.yml`：定时抓 Xray-core 最新 release，下载二进制校验示例配置兼容性，更新兼容矩阵，有新版开 issue。
+1. `upstream.yml`：优先跟踪 Xray-core 主分支，定时从源码构建 main，严格校验全部示例配置（含 Windows 模板和未知字段），并跑本地 WebDAV 端到端测试；通过后更新兼容矩阵并开 issue。
 2. `domains.yml`：每日全自动抓取可用优选域名并优化排名。抓取源：DustinWin/BestCF（优选域名+移动/联通/电信 IP，12 小时更新，第一源）、harys722/free-domains（106 个免费子域名服务清单）、lukemccrea/FreeSubdomains（交叉验证）、LancelotRar/best-cf-domains 与 best-cf-ips、camel52zhang/yxip（备份源）、nurmantg/awesome-free-subdomains、Stackryze Domains，以及 CF 优选数据站 wetest.vip、ipdb.030101.xyz、api.uouin.com 直抓容错；后缀池固定含 dpdns.org、qzz.io、pp.ua、eu.org、duckdns.org、dedyn.io、is-a.dev、js.org、de5.net、us.ci、kdns.fr、devs.li、isroot.in（Freenom 已死不列）。逻辑在 `scripts/fetch-domains.py`：解析去重、格式校验、逐个测延迟+成功率+TLS 握手、评分排名优选置顶、死剔除慢降权，输出 `docs/candidates.txt` 候选池、`docs/domains.md` 排名表、`docs/best-domain.txt` 优选清单（第一名默认取用）。另加自动搜寻：每日用 GitHub Search API 搜 free domain / 优选域名 / cloudflare preferred 等关键词，发现新清单仓库经格式+存活校验后自动纳入候选源，死源自动剔除，全程无人值守。单源挂了跳过不报错，全源挂保留上次清单。探测在 Actions 境外跑，排名只作存活/延迟参考，自己网络实测为准。
 3. `build.yml`：配置校验、脚本 lint、打包 tarball artifact（非 Release）。
 

@@ -1,66 +1,98 @@
 name: upstream
 on:
   schedule: [{cron: "17 3 * * *"}]
+  pull_request: {branches: [main]}
   workflow_dispatch:
-concurrency: {group: xdrive-webdav-main, cancel-in-progress: false}
-permissions: {contents: write, issues: write}
+concurrency:
+  group: xdrive-webdav-upstream-${{ github.ref }}
+  cancel-in-progress: false
+permissions: {}
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions: {contents: read}
+    outputs:
+      main_sha: ${{ steps.upstream.outputs.main_sha }}
+      main_version: ${{ steps.build.outputs.main_version }}
     steps:
-      - uses: actions/checkout@v7
-      - name: Fetch latest Xray-core release
-        id: rel
-        env: {GH_TOKEN: "${{ github.token }}"}
-        run: |
-          tag=$(gh api repos/XTLS/Xray-core/releases/latest -q .tag_name)
-          case "$tag" in ""|*[!A-Za-z0-9._-]*) echo "unexpected release tag: $tag" >&2; exit 1;; esac
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          curl -fsSL -o xray.zip "https://github.com/XTLS/Xray-core/releases/download/$tag/Xray-linux-64.zip"
-          unzip -o -q xray.zip xray && chmod +x xray
-      - name: Validate example configs (placeholders filled with dummy values)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Clone Xray-core main
+        id: upstream
         run: |
           set -euo pipefail
-          enc_out="$(./xray vlessenc)"
-          encryption="$(printf '%s\n' "$enc_out" | sed -n 's/.*"encryption"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
-          decryption="$(printf '%s\n' "$enc_out" | sed -n 's/.*"decryption"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
-          test -n "$encryption"
-          test -n "$decryption"
-          encryption_esc="${encryption//\\/\\\\}"; encryption_esc="${encryption_esc//&/\\&}"
-          decryption_esc="${decryption//\\/\\\\}"; decryption_esc="${decryption_esc//&/\\&}"
-          for f in config/server.json config/client.json; do
-            sed -e 's/YOUR_DOMAIN/example.com/g' -e 's/YOUR_WEBDAV_USER/u/g' -e 's/YOUR_WEBDAV_PASS/p/g' \
-                -e 's/YOUR_UUID/00000000-0000-4000-8000-000000000000/g' \
-                -e "s|YOUR_DECRYPTION[A-Z_]*|$decryption_esc|g" \
-                -e "s|YOUR_ENCRYPTION[A-Z_]*|$encryption_esc|g" \
-                -e "s|\"decryption\": \"none\"|\"decryption\": \"$decryption_esc\"|g" \
-                -e "s|\"encryption\": \"none\"|\"encryption\": \"$encryption_esc\"|g" "$f" > /tmp/check.json
-            ! grep -Eq '"(decryption|encryption)": "(none|YOUR_)' /tmp/check.json
-            ./xray run -test -config /tmp/check.json
-          done
-      # Only reached when validation above passed; a failed check fails the
-      # job before this step, so the matrix records the real result.
-      - name: Update compatibility matrix
+          git clone --depth 1 --branch main https://github.com/XTLS/Xray-core.git upstream-xray
+          main_sha=$(git -C upstream-xray rev-parse HEAD)
+          case "$main_sha" in *[!0-9a-f]*|"") echo "unexpected upstream SHA" >&2; exit 1;; esac
+          echo "main_sha=$main_sha" >> "$GITHUB_OUTPUT"
+          echo "Xray-core main: $main_sha"
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: upstream-xray/go.mod
+          cache-dependency-path: upstream-xray/go.sum
+      - name: Build Xray-core main
+        id: build
+        run: |
+          set -euo pipefail
+          cd upstream-xray
+          go build -trimpath -o "$GITHUB_WORKSPACE/xray" ./main
+          cd "$GITHUB_WORKSPACE"
+          version=$(./xray version | sed -n '1p')
+          echo "$version"
+          main_version=$(printf '%s\n' "$version" | awk '{print $2}')
+          case "$main_version" in ""|*[!A-Za-z0-9._-]*) echo "unexpected Xray version: $main_version" >&2; exit 1;; esac
+          echo "main_version=$main_version" >> "$GITHUB_OUTPUT"
+      - name: Strictly validate all example configs
+        run: python3 scripts/check-configs.py --xray ./xray
+      - name: End-to-end XDRIVE test through local WebDAV
+        run: python3 scripts/e2e-test.py --xray ./xray
+
+  record-compatibility:
+    if: github.event_name != 'pull_request'
+    needs: check
+    runs-on: ubuntu-latest
+    permissions: {contents: write}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Update main-branch compatibility row
         env:
-          REL_TAG: ${{ steps.rel.outputs.tag }}
+          MAIN_SHA: ${{ needs.check.outputs.main_sha }}
+          MAIN_VERSION: ${{ needs.check.outputs.main_version }}
         run: |
           set -euo pipefail
-          tag="$REL_TAG"
-          case "$tag" in ""|*[!A-Za-z0-9._-]*) echo "unexpected release tag: $tag" >&2; exit 1;; esac
+          case "$MAIN_SHA" in *[!0-9a-f]*|"") echo "unexpected upstream SHA" >&2; exit 1;; esac
+          case "$MAIN_VERSION" in ""|*[!A-Za-z0-9._-]*) echo "unexpected Xray version" >&2; exit 1;; esac
           today=$(date -u +%F)
-          grep -v -F "| $tag |" docs/compatibility.md > /tmp/compatibility.md || true
-          echo "| $tag | passed | $today |" >> /tmp/compatibility.md
+          short_sha=$(printf '%s' "$MAIN_SHA" | cut -c1-12)
+          grep -v '^| main |' docs/compatibility.md > /tmp/compatibility.md || true
+          echo "| main | v$MAIN_VERSION | $short_sha | passed | $today |" >> /tmp/compatibility.md
           mv /tmp/compatibility.md docs/compatibility.md
-          git config user.name github-actions; git config user.email actions@github.com
+          git config user.name github-actions
+          git config user.email actions@github.com
           git add docs/compatibility.md
-          git diff --cached --quiet || { git commit -m "compat: Xray-core $tag"; git push; }
-      - name: Open issue on new upstream version
-        if: success()
+          git diff --cached --quiet || { git commit -m "compat: Xray-core main v$MAIN_VERSION"; git push; }
+
+  open-issue:
+    if: github.event_name != 'pull_request'
+    needs: check
+    runs-on: ubuntu-latest
+    permissions: {issues: write}
+    steps:
+      - name: Open issue for the checked upstream main version
         env:
           GH_TOKEN: ${{ github.token }}
-          REL_TAG: ${{ steps.rel.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+          MAIN_SHA: ${{ needs.check.outputs.main_sha }}
+          MAIN_VERSION: ${{ needs.check.outputs.main_version }}
         run: |
-          tag="$REL_TAG"
-          case "$tag" in ""|*[!A-Za-z0-9._-]*) echo "unexpected release tag: $tag" >&2; exit 1;; esac
-          gh issue list --search "Xray-core $tag in:title" --json number -q length | grep -qx 0 &&
-          gh issue create --title "Xray-core $tag released" --body "Config compatibility checked by upstream workflow." || true
+          set -euo pipefail
+          case "$MAIN_SHA" in *[!0-9a-f]*|"") echo "unexpected upstream SHA" >&2; exit 1;; esac
+          case "$MAIN_VERSION" in ""|*[!A-Za-z0-9._-]*) echo "unexpected Xray version" >&2; exit 1;; esac
+          short_sha=$(printf '%s' "$MAIN_SHA" | cut -c1-12)
+          title="Xray-core main v$MAIN_VERSION ($short_sha) checked"
+          count=$(gh issue list --repo "$GH_REPO" --state all --search "$title in:title" --json number -q length)
+          if [ "$count" -eq 0 ]; then
+            gh issue create --repo "$GH_REPO" --title "$title" \
+              --body "Strict config validation and the local WebDAV end-to-end test passed against Xray-core main commit $MAIN_SHA."
+          fi

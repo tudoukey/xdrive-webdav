@@ -3,10 +3,33 @@ Description=XDRIVE WebDAV storage
 After=network.target
 
 [Service]
+Type=simple
+User=xdrive
+Group=xdrive
+WorkingDirectory=/opt/xdrive
 EnvironmentFile=/opt/xdrive/credentials.env
 ExecStart=/usr/bin/python3 /opt/xdrive/webdav.py
 Restart=on-failure
 RestartSec=3
+UMask=0027
+
+# The daemon only needs to write the WebDAV store.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+ReadWritePaths=/opt/xdrive/store
 
 [Install]
 WantedBy=multi-user.target

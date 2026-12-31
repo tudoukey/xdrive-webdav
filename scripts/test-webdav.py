@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Self-test for scripts/webdav.py: starts the server on a random port with a temp root."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import os
 import shutil
@@ -272,9 +273,24 @@ def main():
         # 12. 507 quota: QUOTA_MB=4; a 3MB PUT fits, a second 3MB file exceeds the quota
         payload = b"q" * (3 * 1024 * 1024)
         check("PUT 3MB within quota -> 201", req(port, "PUT", "/dav/xdrive-store/q1.bin", body=payload)[0] == 201)
-        st, hs, _ = raw(port, "PUT", "/dav/xdrive-store/q2.bin", headers={"Content-Length": str(3 * 1024 * 1024)})
+        st, hs, _ = req(port, "PUT", "/dav/xdrive-store/q2.bin", body=payload)
         check("PUT over quota -> 507", st == 507, st)
-        os.remove(os.path.join(root, "xdrive-store", "q1.bin"))
+        check("DELETE q1 frees quota", req(port, "DELETE", "/dav/xdrive-store/q1.bin")[0] == 204)
+
+        # 12b. Concurrent PUTs must reserve quota atomically across the full write.
+        race_payload = b"r" * (3 * 1024 * 1024)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            race_statuses = list(pool.map(
+                lambda name: req(port, "PUT", "/dav/xdrive-store/" + name, body=race_payload)[0],
+                ("race_a.bin", "race_b.bin")))
+        check("concurrent 3MB PUTs: exactly one fits 4MB quota",
+              sorted(race_statuses) == [201, 507], race_statuses)
+        used = sum(os.path.getsize(os.path.join(root, "xdrive-store", name))
+                   for name in ("race_a.bin", "race_b.bin")
+                   if os.path.isfile(os.path.join(root, "xdrive-store", name)))
+        check("concurrent PUTs never exceed quota", used <= 4 * 1024 * 1024, used)
+        for name in ("race_a.bin", "race_b.bin"):
+            req(port, "DELETE", "/dav/xdrive-store/" + name)
 
         # 13. Large GET streamed intact
         blob = os.urandom(2 * 1024 * 1024)
@@ -290,11 +306,11 @@ def main():
         # 15. O(1) quota counter: overwrite adjusts by delta, DELETE frees quota
         mb = 1024 * 1024
         check("PUT 2MB over quota (2MB already used) -> 507",
-              raw(port, "PUT", "/dav/xdrive-store/q4.bin", headers={"Content-Length": str(2 * mb)})[0] == 507)
+              req(port, "PUT", "/dav/xdrive-store/q4.bin", body=b"z" * (2 * mb))[0] == 507)
         check("DELETE big2 -> 204", req(port, "DELETE", "/dav/xdrive-store/big2.bin")[0] == 204)
         check("PUT 3MB within quota -> 201", req(port, "PUT", "/dav/xdrive-store/q3.bin", body=b"a" * (3 * mb))[0] == 201)
         check("PUT 2MB alongside 3MB -> 507",
-              raw(port, "PUT", "/dav/xdrive-store/q4.bin", headers={"Content-Length": str(2 * mb)})[0] == 507)
+              req(port, "PUT", "/dav/xdrive-store/q4.bin", body=b"z" * (2 * mb))[0] == 507)
         check("overwrite same 3MB file -> 201 (delta accounting)",
               req(port, "PUT", "/dav/xdrive-store/q3.bin", body=b"c" * (3 * mb))[0] == 201)
         st, _, body = req(port, "GET", "/dav/xdrive-store/q3.bin")
@@ -303,7 +319,7 @@ def main():
         check("PUT 3MB after DELETE -> 201 (quota restored)",
               req(port, "PUT", "/dav/xdrive-store/q3.bin", body=b"d" * (3 * mb))[0] == 201)
         check("PUT 1.5MB while 3MB used -> 507",
-              raw(port, "PUT", "/dav/xdrive-store/q5.bin", headers={"Content-Length": str(1536 * 1024)})[0] == 507)
+              req(port, "PUT", "/dav/xdrive-store/q5.bin", body=b"z" * (1536 * 1024))[0] == 507)
         check("DELETE q3 (second) -> 204", req(port, "DELETE", "/dav/xdrive-store/q3.bin")[0] == 204)
         check("PUT 3.5MB after DELETE -> 201",
               req(port, "PUT", "/dav/xdrive-store/q6.bin", body=b"f" * int(3.5 * mb))[0] == 201)
