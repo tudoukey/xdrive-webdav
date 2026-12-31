@@ -310,7 +310,7 @@ def main():
         check("DELETE big2 -> 204", req(port, "DELETE", "/dav/xdrive-store/big2.bin")[0] == 204)
         check("PUT 3MB within quota -> 201", req(port, "PUT", "/dav/xdrive-store/q3.bin", body=b"a" * (3 * mb))[0] == 201)
         check("PUT 2MB alongside 3MB -> 507",
-              raw(port, "PUT", "/dav/xdrive-store/q4.bin", headers={"Content-Length": str(2 * mb)})[0] == 507)
+              req(port, "PUT", "/dav/xdrive-store/q4.bin", body=b"z" * (2 * mb))[0] == 507)
         check("overwrite same 3MB file -> 201 (delta accounting)",
               req(port, "PUT", "/dav/xdrive-store/q3.bin", body=b"c" * (3 * mb))[0] == 201)
         st, _, body = req(port, "GET", "/dav/xdrive-store/q3.bin")
