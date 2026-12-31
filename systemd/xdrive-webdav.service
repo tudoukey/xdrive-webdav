@@ -1,6 +1,7 @@
 [Unit]
 Description=XDRIVE WebDAV storage
-After=network.target
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
@@ -12,6 +13,9 @@ ExecStart=/usr/bin/python3 /opt/xdrive/webdav.py
 Restart=on-failure
 RestartSec=3
 UMask=0027
+LimitNOFILE=65536
+TasksMax=256
+MemoryMax=256M
 
 # The daemon only needs to write the WebDAV store.
 NoNewPrivileges=true
