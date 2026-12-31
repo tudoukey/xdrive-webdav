@@ -104,7 +104,7 @@ GitHub Actions 全自动，成功静默、失败通知：
 ## 目录
 
 - `config/` 服务端/客户端 Xray JSON 模板（占位符）
-- `scripts/` WebDAV 服务、部署、清 store
+- `scripts/` WebDAV 服务、部署、回滚、清 store、配置与端到端测试
 - `systemd/` 单元文件
 - `caddy/` 反代 + no-store 片段
 - `docs/` 兼容矩阵、域名清单、调参说明
@@ -117,6 +117,6 @@ GitHub Actions 全自动，成功静默、失败通知：
 3. 客户端 `config/client.json` 模板 URL 域名同步替换，重启客户端。
 4. 实测：无认证请求应 401、带认证 PUT/GET/DELETE 全通、客户端出网 200 后再弃旧域名。
 
-安全说明见 `SECURITY.md`，调参范围见 `docs/tuning.md`。
+安全说明见 `SECURITY.md`，配置字段见 `docs/config.md`，调参范围见 `docs/tuning.md`。部署回滚可用 `sudo bash scripts/rollback.sh` 恢复唯一最新成功备份。
 
 未核实项：ECH 客户端是否启用（SNI 可能明文）、免费后缀大陆直连（探测在境外）。
