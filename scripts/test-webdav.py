@@ -4,6 +4,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 import http.client
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -133,7 +134,7 @@ def main():
                            headers={"Depth": "1", "Content-Type": "application/xml"})
         check("PROPFIND missing dir -> 207", st == 207, (st, body))
         check("PROPFIND missing dir -> empty multistatus",
-              b"<D:multistatus" in body and b"<D:response>" not in body, body)
+              b"<d:multistatus" in body and b"<d:response>" not in body, body)
 
         # 3. PUT / GET / overwrite
         check("PUT new file -> 201", req(port, "PUT", "/dav/xdrive-store/a.txt", body=b"hello")[0] == 201)
@@ -343,7 +344,7 @@ def main():
         st, _, body = req(port, "PROPFIND", "/dav/xdrive-store/?prefix=nomatch_", body=b"<propfind/>",
                           headers={"Depth": "1"})
         check("prefix no match -> 207 empty multistatus",
-              st == 207 and b"<D:multistatus" in body and b"<D:response>" not in body, body)
+              st == 207 and b"<d:multistatus" in body and b"<d:response>" not in body, body)
         st, _, body = req(port, "PROPFIND", "/dav/xdrive-store/?prefix=", body=b"<propfind/>",
                           headers={"Depth": "1"})
         text = body.decode("utf-8", "replace")
@@ -355,7 +356,9 @@ def main():
         st, _, body = req(port, "PROPFIND", "/dav/xdrive-store/?prefix=pref_", body=b"<propfind/>",
                           headers={"Depth": "1"})
         text = body.decode("utf-8", "replace")
-        check("prefix pref_ matches 3 files", text.count("<D:response>") == 3, text)
+        check("prefix pref_ matches 3 files", text.count("<d:response>") == 3, text)
+        legacy_names = re.findall(r"<d:href>[^<]*/([^/<]+)</d:href>", text)
+        check("legacy lowercase namesRegex still parses PROPFIND", legacy_names == ["pref_a_1.txt", "pref_a_2.txt", "pref_b_1.txt"], legacy_names)
         st, _, body = req(port, "PROPFIND", "/dav/xdrive-store/?prefix=sub", body=b"<propfind/>",
                           headers={"Depth": "1"})
         text = body.decode("utf-8", "replace")
@@ -377,7 +380,7 @@ def main():
             s.sendall(("PROPFIND /dav/xdrive-store/ HTTP/1.1\r\nHost: 127.0.0.1\r\nDepth: 1\r\n"
                        "Authorization: Basic %s\r\nContent-Length: 0\r\n\r\n" % AUTH).encode())
             st3, h3, b3, extra = read_response(s)
-            check("Keep-Alive 3rd PROPFIND -> 207", st3 == 207 and b"<D:multistatus" in b3, (st3, b3[:80]))
+            check("Keep-Alive 3rd PROPFIND -> 207", st3 == 207 and b"<d:multistatus" in b3, (st3, b3[:80]))
             s.sendall(("OPTIONS /dav/ HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic %s\r\n"
                        "Connection: close\r\n\r\n" % AUTH).encode())
             st4, h4, b4, extra = read_response(s)
