@@ -1,11 +1,37 @@
 [Unit]
 Description=XDRIVE Xray server
-After=network.target
+After=network-online.target xdrive-webdav.service
+Wants=network-online.target xdrive-webdav.service
 
 [Service]
+Type=simple
+User=xdrive
+Group=xdrive
+WorkingDirectory=/opt/xdrive
+ExecStartPre=/usr/local/bin/xray run -test -config /opt/xdrive/server.json
 ExecStart=/usr/local/bin/xray run -config /opt/xdrive/server.json
 Restart=on-failure
 RestartSec=3
+UMask=0027
+LimitNOFILE=65536
+TasksMax=256
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+ReadWritePaths=/opt/xdrive/store
 
 [Install]
 WantedBy=multi-user.target

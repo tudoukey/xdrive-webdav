@@ -68,7 +68,7 @@
                 "Content-Type": "application/xml"
               },
               "body": "<?xml version=\"1.0\"?><propfind xmlns=\"DAV:\"><prop><displayname/></prop></propfind>",
-              "namesRegex": "<D:href>[^<]*/([^/<]+)</D:href>"
+              "namesRegex": "<[Dd]:href>[^<]*/([^/<]+)</[Dd]:href>"
             },
             "retry": {
               "status": [

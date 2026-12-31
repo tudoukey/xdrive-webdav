@@ -104,6 +104,9 @@ def validate(path):
             for operation in ("put", "get", "delete", "list"):
                 if operation not in template:
                     fail(f"{path.relative_to(ROOT)} template.{operation} is missing")
+            names_regex = template["list"].get("namesRegex", "")
+            if "[Dd]" not in names_regex:
+                fail(f"{path.relative_to(ROOT)} namesRegex must accept upper/lowercase DAV prefixes")
 
     if not found_xdrive:
         fail(f"{path.relative_to(ROOT)} has no xdriveSettings")
