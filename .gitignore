@@ -4,3 +4,7 @@ __pycache__/
 *.tar.gz
 xray.zip
 xray
+/server.json
+/client.json
+*.env
+!credentials.env.example
