@@ -32,8 +32,11 @@ install -m 755 "$(dirname "$0")/clean-store.sh" "$DIR/clean-store.sh"
 cp "$(dirname "$0")/../systemd/"*.service "$(dirname "$0")/../systemd/"*.timer /etc/systemd/system/
 command -v xray >/dev/null || echo "WARN: xray not found in PATH; install Xray-core (same version both ends) before enabling xdrive-server"
 systemctl daemon-reload
-systemctl enable --now xdrive-webdav.service xdrive-clean.timer
-echo "WebDAV up on 127.0.0.1:18081"
+systemctl enable xdrive-webdav.service xdrive-clean.timer
+# Restart is required so an already-running root-owned instance adopts User=xdrive.
+systemctl restart xdrive-webdav.service
+systemctl start xdrive-clean.timer
+echo "WebDAV up on 127.0.0.1:18081 (User=xdrive)"
 echo "Next: fill config/server.json (xray vlessenc + uuid), copy to $DIR/server.json, then:"
 echo "  systemctl enable --now xdrive-server.service"
 echo "Then point your domain/CDN at this host; see caddy/ snippet."
