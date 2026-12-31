@@ -79,7 +79,7 @@ jobs:
           set -euo pipefail
           tag="$REL_TAG"
           case "$tag" in ""|*[!A-Za-z0-9._-]*) echo "unexpected release tag: $tag" >&2; exit 1;; esac
-          count=$(gh issue list --repo "$GH_REPO" --search "Xray-core $tag in:title" --json number -q length)
+          count=$(gh issue list --repo "$GH_REPO" --state all --search "Xray-core $tag in:title" --json number -q length)
           if [ "$count" -eq 0 ]; then
             gh issue create --repo "$GH_REPO" --title "Xray-core $tag released" \
               --body "Config compatibility checked by upstream workflow."
