@@ -273,7 +273,7 @@ def main():
         # 12. 507 quota: QUOTA_MB=4; a 3MB PUT fits, a second 3MB file exceeds the quota
         payload = b"q" * (3 * 1024 * 1024)
         check("PUT 3MB within quota -> 201", req(port, "PUT", "/dav/xdrive-store/q1.bin", body=payload)[0] == 201)
-        st, hs, _ = raw(port, "PUT", "/dav/xdrive-store/q2.bin", headers={"Content-Length": str(3 * 1024 * 1024)})
+        st, hs, _ = req(port, "PUT", "/dav/xdrive-store/q2.bin", body=payload)
         check("PUT over quota -> 507", st == 507, st)
         check("DELETE q1 frees quota", req(port, "DELETE", "/dav/xdrive-store/q1.bin")[0] == 204)
 
@@ -306,7 +306,7 @@ def main():
         # 15. O(1) quota counter: overwrite adjusts by delta, DELETE frees quota
         mb = 1024 * 1024
         check("PUT 2MB over quota (2MB already used) -> 507",
-              raw(port, "PUT", "/dav/xdrive-store/q4.bin", headers={"Content-Length": str(2 * mb)})[0] == 507)
+              req(port, "PUT", "/dav/xdrive-store/q4.bin", body=b"z" * (2 * mb))[0] == 507)
         check("DELETE big2 -> 204", req(port, "DELETE", "/dav/xdrive-store/big2.bin")[0] == 204)
         check("PUT 3MB within quota -> 201", req(port, "PUT", "/dav/xdrive-store/q3.bin", body=b"a" * (3 * mb))[0] == 201)
         check("PUT 2MB alongside 3MB -> 507",
@@ -319,7 +319,7 @@ def main():
         check("PUT 3MB after DELETE -> 201 (quota restored)",
               req(port, "PUT", "/dav/xdrive-store/q3.bin", body=b"d" * (3 * mb))[0] == 201)
         check("PUT 1.5MB while 3MB used -> 507",
-              raw(port, "PUT", "/dav/xdrive-store/q5.bin", headers={"Content-Length": str(1536 * 1024)})[0] == 507)
+              req(port, "PUT", "/dav/xdrive-store/q5.bin", body=b"z" * (1536 * 1024))[0] == 507)
         check("DELETE q3 (second) -> 204", req(port, "DELETE", "/dav/xdrive-store/q3.bin")[0] == 204)
         check("PUT 3.5MB after DELETE -> 201",
               req(port, "PUT", "/dav/xdrive-store/q6.bin", body=b"f" * int(3.5 * mb))[0] == 201)
