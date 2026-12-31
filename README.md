@@ -51,11 +51,31 @@ XDRIVE 是 Xray 的存储传输（见 [XTLS/Xray-core](https://github.com/XTLS/X
 
 服务端（VPS）：
 
+1. 先安装 Xray-core，并确认其版本与客户端完全一致（当前双方已验证为 26.12.31）。
+2. 在仓库目录执行部署脚本：
+
 ```bash
 sudo bash scripts/deploy.sh
 ```
 
-脚本生成凭据、装 WebDAV + Xray 服务端 systemd 单元、备份只留最新一份。之后把域名指向 VPS 并套 CDN，Caddy 片段见 `caddy/`。
+脚本生成凭据、创建低权限 `xdrive` 系统用户、设置存储目录权限，并安装 WebDAV 与清理任务的 systemd 单元。WebDAV 只以 `xdrive` 用户运行，写权限限制在 `/opt/xdrive/store`；Xray 服务仍由 systemd 以 root 启动。
+
+3. 填写服务端配置并安装到运行目录：
+
+```bash
+sudo install -m 600 config/server.json /opt/xdrive/server.json
+sudoedit /opt/xdrive/server.json
+```
+
+将域名、UUID、WebDAV 用户密码及 Xray `vlessenc` 生成的加密字段替换为真实值。确认配置通过本机校验后启动 Xray：
+
+```bash
+sudo xray run -test -config /opt/xdrive/server.json
+sudo systemctl enable --now xdrive-server.service
+sudo systemctl status xdrive-webdav.service xdrive-server.service --no-pager
+```
+
+最后把域名指向 VPS 并套 CDN，Caddy 片段见 `caddy/`。不要把包含凭据的配置文件提交到仓库。
 
 客户端：改 `config/client.json` 占位符（域名、账号密码、UUID、encryption），Xray 版本必须与服务端一致（SACK breaking）。
 
@@ -69,7 +89,7 @@ Windows 端只走 v2rayN 自定义配置导入，模板 `windows/client.json`（
 2. v2rayN 主界面「服务器」菜单 →「添加自定义配置」，备注随便填，核心选 Xray，浏览选中填好的 JSON 文件保存。
 3. 选中该条目设为活动服务器。自定义配置完全按文件运行，v2rayN 的设置功能对它不生效；系统代理要手动指向 `127.0.0.1:10808`（socks），或在配置里改入站端口与 v2rayN 监听端口一致。
 
-内核版本：XDRIVE 需新版 Xray 内核，且客户端与服务端版本必须一致（SACK breaking，服务端实测 26.12.22）。核对方法：v2rayN「检查更新」里看 Xray 内核版本并更新到与服务端一致；或在 v2rayN 目录下对内核可执行文件跑 `xray version`。
+内核版本：XDRIVE 需新版 Xray 内核，且客户端与服务端版本必须一致（SACK breaking，客户端与服务端已验证升级至 26.12.31（2026-12-31））。核对方法：v2rayN「检查更新」里看 Xray 内核版本并更新到与服务端一致；或在 v2rayN 目录下对内核可执行文件跑 `xray version`。
 
 mark 说明：Windows 不支持 SO_MARK。实证 Xray-core 源码 `transport/internet/sockopt_windows.go`（HEAD cfae032，2026-12-27）出站 sockopt 处理里根本不读 `Mark` 字段，配置带 mark 也只是被静默忽略、不报错。Windows 模板已去掉 mark，只保留 `domainStrategy: ForceIP`。
 
