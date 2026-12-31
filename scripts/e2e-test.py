@@ -145,7 +145,12 @@ def main():
             text=True,
         )
         processes.append(xray_server)
-        wait_port(server_port, xray_server)
+        # XDRIVE is a storage transport: the server polls WebDAV and does not
+        # open a TCP listener on the VLESS inbound port.
+        time.sleep(1)
+        if xray_server.poll() is not None:
+            output, _ = xray_server.communicate(timeout=5)
+            raise RuntimeError(f"Xray server exited early:\n{output}")
 
         xray_client = subprocess.Popen(
             [xray, "run", "-config", str(client_path)],
