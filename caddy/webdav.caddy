@@ -1,8 +1,20 @@
 # Merge into your Caddyfile site block. Replace YOUR_DOMAIN.
 # CDN in front must bypass cache for /dav/* (no-store below helps).
+# Do not log Authorization headers; WebDAV uses Basic auth.
 YOUR_DOMAIN {
+    request_body {
+        max_size 16MB
+    }
+
     handle_path /dav/* {
         header Cache-Control "no-store"
-        reverse_proxy 127.0.0.1:18081
+        reverse_proxy 127.0.0.1:18081 {
+            transport http {
+                dial_timeout 5s
+                response_header_timeout 30s
+                read_timeout 60s
+                write_timeout 60s
+            }
+        }
     }
 }
