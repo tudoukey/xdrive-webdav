@@ -89,6 +89,18 @@ def validate(path):
             unknown = set(xdrive) - XDRIVE_KEYS
             if unknown:
                 fail(f"{path.relative_to(ROOT)} has unknown xdriveSettings keys: {sorted(unknown)}")
+            for key, low, high in (
+                ("segmentBytes", 1024, 16 * 1024 * 1024),
+                ("flushIntervalMs", 1, 10000),
+                ("pollIntervalMs", 1, 10000),
+                ("maxPollIntervalMs", 1, 60000),
+                ("sessionTtlSeconds", 10, 86400),
+                ("concurrency", 1, 256),
+                ("eagerWindowMs", 0, 60000),
+                ("holeTimeoutMs", 1000, 600000),
+            ):
+                if key in xdrive and not (isinstance(xdrive[key], int) and low <= xdrive[key] <= high):
+                    fail(f"{path.relative_to(ROOT)} xdriveSettings.{key} out of range {low}..{high}")
             if xdrive.get("endpoint") != "xdrive-store":
                 fail(f"{path.relative_to(ROOT)} xdriveSettings.endpoint must be xdrive-store")
             if xdrive.get("service") != "template":
