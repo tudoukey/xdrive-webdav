@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Self-test for scripts/webdav.py: starts the server on a random port with a temp root."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import os
 import shutil
@@ -274,7 +275,22 @@ def main():
         check("PUT 3MB within quota -> 201", req(port, "PUT", "/dav/xdrive-store/q1.bin", body=payload)[0] == 201)
         st, hs, _ = raw(port, "PUT", "/dav/xdrive-store/q2.bin", headers={"Content-Length": str(3 * 1024 * 1024)})
         check("PUT over quota -> 507", st == 507, st)
-        os.remove(os.path.join(root, "xdrive-store", "q1.bin"))
+        check("DELETE q1 frees quota", req(port, "DELETE", "/dav/xdrive-store/q1.bin")[0] == 204)
+
+        # 12b. Concurrent PUTs must reserve quota atomically across the full write.
+        race_payload = b"r" * (3 * 1024 * 1024)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            race_statuses = list(pool.map(
+                lambda name: req(port, "PUT", "/dav/xdrive-store/" + name, body=race_payload)[0],
+                ("race_a.bin", "race_b.bin")))
+        check("concurrent 3MB PUTs: exactly one fits 4MB quota",
+              sorted(race_statuses) == [201, 507], race_statuses)
+        used = sum(os.path.getsize(os.path.join(root, "xdrive-store", name))
+                   for name in ("race_a.bin", "race_b.bin")
+                   if os.path.isfile(os.path.join(root, "xdrive-store", name)))
+        check("concurrent PUTs never exceed quota", used <= 4 * 1024 * 1024, used)
+        for name in ("race_a.bin", "race_b.bin"):
+            req(port, "DELETE", "/dav/xdrive-store/" + name)
 
         # 13. Large GET streamed intact
         blob = os.urandom(2 * 1024 * 1024)
