@@ -120,6 +120,9 @@ def main():
         inbound["settings"]["clients"][0]["id"] = user_id
         inbound["settings"]["decryption"] = decryption
         inbound["streamSettings"]["xdriveSettings"]["secrets"] = [user, password]
+        # Test-only: the HTTP target is on loopback, which freedom blocks by
+        # default. Production templates keep that protection.
+        server["outbounds"][0]["settings"] = {"firewall": [{"action": "allow"}]}
 
         client = json.loads((ROOT / "config/client.json").read_text(encoding="utf-8"))
         client["log"] = {"loglevel": "debug"}
