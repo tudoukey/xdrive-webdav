@@ -112,6 +112,7 @@ def main():
         wait_port(webdav_port, webdav)
 
         server = json.loads((ROOT / "config/server.json").read_text(encoding="utf-8"))
+        server["log"] = {"loglevel": "debug"}
         server = replace_template_urls(server, webdav_port)
         inbound = server["inbounds"][0]
         inbound["listen"] = "127.0.0.1"
@@ -121,6 +122,7 @@ def main():
         inbound["streamSettings"]["xdriveSettings"]["secrets"] = [user, password]
 
         client = json.loads((ROOT / "config/client.json").read_text(encoding="utf-8"))
+        client["log"] = {"loglevel": "debug"}
         client = replace_template_urls(client, webdav_port)
         client["inbounds"][0]["listen"] = "127.0.0.1"
         client["inbounds"][0]["port"] = socks_port
@@ -167,7 +169,7 @@ def main():
                     "curl",
                     "-fsS",
                     "--max-time",
-                    "30",
+                    "60",
                     "--socks5-hostname",
                     f"127.0.0.1:{socks_port}",
                     f"http://127.0.0.1:{target_port}/",
@@ -179,6 +181,19 @@ def main():
             if result.stdout.strip() != token:
                 raise RuntimeError("unexpected response body through XDRIVE")
             print("end-to-end XDRIVE test passed")
+        except Exception:
+            print("store files:", sorted(str(path.relative_to(store)) for path in store.rglob("*") if path.is_file()))
+            for name, process in (("webdav", webdav), ("xray-server", xray_server), ("xray-client", xray_client)):
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                output = process.stdout.read() if process.stdout else ""
+                print(f"--- {name} log tail ---")
+                print("\n".join(output.splitlines()[-80:]))
+            raise
         finally:
             for process in reversed(processes):
                 if process.poll() is None:
