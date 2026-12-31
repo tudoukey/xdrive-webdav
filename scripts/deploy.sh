@@ -9,8 +9,13 @@ fi
 
 DIR=/opt/xdrive
 BACKUP=/root/backups/xdrive-latest
+if ! getent group xdrive >/dev/null 2>&1; then
+  groupadd --system xdrive
+fi
 if ! id -u xdrive >/dev/null 2>&1; then
-  useradd --system --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin xdrive
+  useradd --system --gid xdrive --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin xdrive
+else
+  usermod --gid xdrive xdrive
 fi
 install -d -o xdrive -g xdrive -m 0750 "$DIR/store" "$DIR/store/xdrive-store"
 chown -R xdrive:xdrive "$DIR/store"
