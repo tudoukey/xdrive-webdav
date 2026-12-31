@@ -501,13 +501,13 @@ class H(BaseHTTPRequestHandler):
                     continue
                 if not os.path.isfile(os.path.join(p, name)):
                     continue
-                items.append("<D:response><D:href>/dav/%s</D:href></D:response>" % quote(name))
+                items.append("<d:response><d:href>/dav/%s</d:href></d:response>" % quote(name))
         elif os.path.exists(p):
             raw = unquote(urlparse(self.path).path)
-            items.append("<D:response><D:href>%s</D:href></D:response>" % quote(raw))
+            items.append("<d:response><d:href>%s</d:href></d:response>" % quote(raw))
         # missing directory/path: empty multistatus (first listing before any PUT)
         body = ('<?xml version="1.0" encoding="utf-8"?>'
-                '<D:multistatus xmlns:D="DAV:">' + "".join(items) + "</D:multistatus>").encode()
+                '<d:multistatus xmlns:d="DAV:">' + "".join(items) + "</d:multistatus>").encode()
         self._reply(207, body, "application/xml; charset=utf-8", {"Cache-Control": "no-store"})
 
 
