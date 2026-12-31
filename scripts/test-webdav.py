@@ -106,7 +106,7 @@ def main():
     outside = tempfile.mkdtemp(prefix="webdav-outside-")
     port = free_port()
     env = dict(os.environ, WEBDAV_ROOT=root, WEBDAV_USER=USER, WEBDAV_PASS=PASS,
-               WEBDAV_PORT=str(port), WEBDAV_QUOTA_MB="4")
+               WEBDAV_PORT=str(port), WEBDAV_QUOTA_MB="4", WEBDAV_AUTH_FAIL_LIMIT="5")
     proc = subprocess.Popen([sys.executable, SERVER], env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
@@ -124,7 +124,9 @@ def main():
         # 1. auth
         check("no auth -> 401", req(port, "GET", "/dav/x", auth=False)[0] == 401)
         check("bad auth -> 401", req(port, "GET", "/dav/x", headers={"Authorization": "Basic eHg6eHg="}, auth=False)[0] == 401)
-        check("OPTIONS 200 + DAV", req(port, "OPTIONS", "/dav/", auth=False)[0] == 200)
+        check("OPTIONS no auth -> 401", req(port, "OPTIONS", "/dav/", auth=False)[0] == 401)
+        st, hs, body = req(port, "OPTIONS", "/dav/")
+        check("OPTIONS auth -> 200 + DAV", st == 200 and hs.get("dav") == "1", (st, hs))
 
         # 2. first PROPFIND of missing directory -> 207 empty multistatus
         st, hs, body = req(port, "PROPFIND", "/dav/xdrive-store/", body=b"<propfind/>",
@@ -302,6 +304,9 @@ def main():
         st, _, _ = req(port, "PROPPATCH", "/dav/x", body=b"<x/>")
         check("unsupported method -> 501", st == 501, st)
         check("server still alive", req(port, "GET", "/dav/xdrive-store/big2.bin")[0] == 200)
+        statuses = [req(port, "GET", "/dav/x", headers={"Authorization": "Basic eHg6eHg="}, auth=False)[0] for _ in range(8)]
+        check("repeated bad auth -> 429", 429 in statuses, statuses)
+        check("good auth still works after rate limit", req(port, "GET", "/dav/xdrive-store/big2.bin")[0] == 200)
 
         # 15. O(1) quota counter: overwrite adjusts by delta, DELETE frees quota
         mb = 1024 * 1024
