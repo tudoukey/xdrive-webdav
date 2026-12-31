@@ -64,6 +64,7 @@ def replace_template_urls(node, webdav_port):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--xray", required=True, help="path to an Xray binary")
+    parser.add_argument("--bytes", type=int, default=0, help="response payload size for a simple throughput check")
     args = parser.parse_args()
     xray = str(Path(args.xray).resolve())
 
@@ -76,7 +77,7 @@ def main():
 
     class TargetHandler(BaseHTTPRequestHandler):
         def do_GET(self):
-            body = token.encode()
+            body = (token + "x" * max(0, args.bytes - len(token))).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(body)))
@@ -167,6 +168,7 @@ def main():
         wait_port(socks_port, xray_client)
 
         try:
+            started = time.monotonic()
             result = subprocess.run(
                 [
                     "curl",
@@ -181,9 +183,13 @@ def main():
                 capture_output=True,
                 text=True,
             )
-            if result.stdout.strip() != token:
+            elapsed = time.monotonic() - started
+            expected = token + "x" * max(0, args.bytes - len(token))
+            if result.stdout.strip() != expected:
                 raise RuntimeError("unexpected response body through XDRIVE")
             print("end-to-end XDRIVE test passed")
+            if args.bytes:
+                print(f"payload={len(expected)} bytes elapsed={elapsed:.2f}s throughput={len(expected) / elapsed / 1024:.1f} KiB/s")
         except Exception:
             print("store files:", sorted(str(path.relative_to(store)) for path in store.rglob("*") if path.is_file()))
             for name, process in (("webdav", webdav), ("xray-server", xray_server), ("xray-client", xray_client)):
