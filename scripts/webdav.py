@@ -4,7 +4,8 @@
 Supports PUT/GET/DELETE/PROPFIND/OPTIONS/MKCOL with Basic auth.
 Binds 127.0.0.1 by default; put a CDN/reverse proxy in front.
 Env: WEBDAV_ROOT, WEBDAV_USER, WEBDAV_PASS, WEBDAV_PORT,
-     WEBDAV_MAX_CONCURRENT (default 32), WEBDAV_QUOTA_MB (default 1024, 0 = off).
+     WEBDAV_MAX_CONCURRENT (default 32), WEBDAV_QUEUE_TIMEOUT (default 5s),
+     WEBDAV_AUTH_FAIL_LIMIT (default 30/min/IP), WEBDAV_QUOTA_MB (default 1024, 0 = off).
 """
 import base64
 import hmac
@@ -12,6 +13,8 @@ import os
 import secrets
 import shutil
 import threading
+import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, quote, parse_qs
 
@@ -20,6 +23,11 @@ USER = os.environ.get("WEBDAV_USER", "")
 PASS = os.environ.get("WEBDAV_PASS", "")
 PORT = int(os.environ.get("WEBDAV_PORT", "18081"))
 MAX_CONCURRENT = max(1, int(os.environ.get("WEBDAV_MAX_CONCURRENT", "32")))
+QUEUE_TIMEOUT = max(0.0, float(os.environ.get("WEBDAV_QUEUE_TIMEOUT", "5")))
+AUTH_FAIL_LIMIT = max(1, int(os.environ.get("WEBDAV_AUTH_FAIL_LIMIT", "30")))
+AUTH_FAIL_WINDOW = 60.0
+_AUTH_FAILS = {}
+_AUTH_FAILS_LOCK = threading.Lock()
 QUOTA_MB = int(os.environ.get("WEBDAV_QUOTA_MB", "1024"))
 MAX_PUT = 16 * 1024 * 1024        # XDRIVE files are small; cap abuse
 MAX_PROPFIND_BODY = 64 * 1024
@@ -130,15 +138,27 @@ class H(BaseHTTPRequestHandler):
     # ---------- helpers ----------
     def _auth(self):
         h = self.headers.get("Authorization", "")
-        if not h.startswith("Basic "):
-            return False
-        try:
-            u, _, p = base64.b64decode(h[6:], validate=True).decode("utf-8").partition(":")
-        except Exception:
-            return False
-        return (bool(USER and PASS)
-                and hmac.compare_digest(u.encode("utf-8"), USER.encode("utf-8"))
-                and hmac.compare_digest(p.encode("utf-8"), PASS.encode("utf-8")))  # fail closed
+        ok = False
+        if h.startswith("Basic "):
+            try:
+                u, _, p = base64.b64decode(h[6:], validate=True).decode("utf-8").partition(":")
+                ok = (bool(USER and PASS)
+                      and hmac.compare_digest(u.encode("utf-8"), USER.encode("utf-8"))
+                      and hmac.compare_digest(p.encode("utf-8"), PASS.encode("utf-8")))  # fail closed
+            except Exception:
+                ok = False
+        client = self.client_address[0] if self.client_address else "unknown"
+        now = time.monotonic()
+        with _AUTH_FAILS_LOCK:
+            fails = _AUTH_FAILS.setdefault(client, deque())
+            while fails and now - fails[0] > AUTH_FAIL_WINDOW:
+                fails.popleft()
+            if ok:
+                fails.clear()
+                return True
+            fails.append(now)
+            self._auth_rate_limited = len(fails) > AUTH_FAIL_LIMIT
+        return False
 
     def _path(self):
         raw = unquote(urlparse(self.path).path)
@@ -160,6 +180,18 @@ class H(BaseHTTPRequestHandler):
         return full
 
     def _deny(self):
+        if getattr(self, "_auth_rate_limited", False):
+            body = b"429 Too Many Requests\n"
+            self.send_response(429)
+            self.send_header("Retry-After", "60")
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            if self._body_pending():
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         body = b"401 Unauthorized\n"
         self.send_response(401)
         self.send_header("WWW-Authenticate", 'Basic realm="dav"')
@@ -271,6 +303,8 @@ class H(BaseHTTPRequestHandler):
     # ---------- methods ----------
     @_safe
     def do_OPTIONS(self):
+        if not self._auth():
+            return self._deny()
         self._reply(200, extra={"DAV": "1", "Allow": "OPTIONS,GET,PUT,DELETE,PROPFIND,MKCOL"})
 
     @_safe
@@ -487,7 +521,14 @@ class Server(ThreadingHTTPServer):
         super().__init__(*args, **kwargs)
 
     def process_request(self, request, client_address):
-        self._sem.acquire()
+        if not self._sem.acquire(timeout=QUEUE_TIMEOUT):
+            try:
+                request.sendall(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
+            finally:
+                request.close()
+            return
         try:
             super().process_request(request, client_address)
         except BaseException:
