@@ -23,14 +23,14 @@
         "id": "YOUR_UUID",
         "encryption": "YOUR_ENCRYPTION_FROM_XRAY_VLESSENC",
         "multiplex": {
-          "enabled": true,
-          "maxConcurrency": 8
+          "maxInnerConns": 8,
+          "xudpMaxInnerConns": 8
         }
       },
       "streamSettings": {
         "network": "xdrive",
         "xdriveSettings": {
-          "remoteFolder": "xdrive-store",
+          "endpoint": "xdrive-store",
           "service": "template",
           "secrets": [
             "YOUR_WEBDAV_USER",
