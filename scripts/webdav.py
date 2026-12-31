@@ -28,7 +28,16 @@ CHUNK = 64 * 1024
 
 # O(1) store usage accounting (bytes of non-temp files), guarded by _USAGE_LOCK.
 _USAGE_LOCK = threading.Lock()
+# Serialize quota-affecting requests across their full read/write/replace lifecycle.
+# A check-only lock is insufficient: concurrent uploads can both pass before either commits.
+_PUT_LOCK = threading.Lock()
 _USAGE_TOTAL = 0
+
+def _quota_serialized(fn):
+    def wrapped(self, *args, **kwargs):
+        with _PUT_LOCK:
+            return fn(self, *args, **kwargs)
+    return wrapped
 
 
 def _is_tmp(name):
@@ -265,6 +274,7 @@ class H(BaseHTTPRequestHandler):
         self._reply(200, extra={"DAV": "1", "Allow": "OPTIONS,GET,PUT,DELETE,PROPFIND,MKCOL"})
 
     @_safe
+    @_quota_serialized
     def do_PUT(self):
         global _USAGE_TOTAL
         if not self._auth():
@@ -412,6 +422,7 @@ class H(BaseHTTPRequestHandler):
             shutil.copyfileobj(f, self.wfile, CHUNK)
 
     @_safe
+    @_quota_serialized
     def do_DELETE(self):
         global _USAGE_TOTAL
         if not self._auth():
