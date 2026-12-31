@@ -58,7 +58,7 @@ XDRIVE 是 Xray 的存储传输（见 [XTLS/Xray-core](https://github.com/XTLS/X
 sudo bash scripts/deploy.sh
 ```
 
-脚本生成凭据、创建低权限 `xdrive` 系统用户、设置存储目录权限，并安装 WebDAV 与清理任务的 systemd 单元。WebDAV 只以 `xdrive` 用户运行，写权限限制在 `/opt/xdrive/store`；Xray 服务仍由 systemd 以 root 启动。
+脚本生成凭据、创建低权限 `xdrive` 系统用户、设置存储目录权限，并安装 WebDAV、Xray 与清理任务的 systemd 单元。WebDAV、Xray 和清理任务都以 `xdrive` 用户运行，写权限限制在 `/opt/xdrive/store`；脚本会校验 Xray 版本与服务端配置、做 WebDAV 健康检查，成功后才把本次备份提升为唯一最新备份。
 
 3. 填写服务端配置并安装到运行目录：
 
@@ -107,7 +107,7 @@ GitHub Actions 全自动，成功静默、失败通知：
 - `scripts/` WebDAV 服务、部署、清 store
 - `systemd/` 单元文件
 - `caddy/` 反代 + no-store 片段
-- `docs/` 兼容矩阵、域名清单
+- `docs/` 兼容矩阵、域名清单、调参说明
 - `windows/` v2rayN 自定义配置导入占位模板
 
 ## 域名轮换（被封时）
@@ -116,5 +116,7 @@ GitHub Actions 全自动，成功静默、失败通知：
 2. CDN 隧道/源站绑定新域名，Caddy 站点块换名 reload，WebDAV 与 Xray 服务端不动。
 3. 客户端 `config/client.json` 模板 URL 域名同步替换，重启客户端。
 4. 实测：无认证请求应 401、带认证 PUT/GET/DELETE 全通、客户端出网 200 后再弃旧域名。
+
+安全说明见 `SECURITY.md`，调参范围见 `docs/tuning.md`。
 
 未核实项：ECH 客户端是否启用（SNI 可能明文）、免费后缀大陆直连（探测在境外）。
