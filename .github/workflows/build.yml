@@ -12,9 +12,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Lint scripts and validate JSON
         run: |
-          python3 -m py_compile scripts/webdav.py scripts/fetch-domains.py scripts/test-webdav.py
+          python3 -m py_compile scripts/webdav.py scripts/fetch-domains.py scripts/test-webdav.py scripts/check-configs.py scripts/e2e-test.py
           bash -n scripts/deploy.sh scripts/clean-store.sh
-          python3 -c "import json,glob; [json.load(open(f, encoding='utf-8')) for f in glob.glob('**/*.json', recursive=True)]"
+          python3 scripts/check-configs.py
       - name: Self-test webdav.py
         run: python3 scripts/test-webdav.py
       - name: Package tarball
