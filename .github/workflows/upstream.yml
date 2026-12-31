@@ -3,16 +3,20 @@ on:
   schedule: [{cron: "17 3 * * *"}]
   workflow_dispatch:
 concurrency: {group: xdrive-webdav-main, cancel-in-progress: false}
-permissions: {contents: write, issues: write}
+permissions: {}
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions: {contents: read}
+    outputs:
+      tag: ${{ steps.rel.outputs.tag }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch latest Xray-core release
         id: rel
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
+          set -euo pipefail
           tag=$(gh api repos/XTLS/Xray-core/releases/latest -q .tag_name)
           case "$tag" in ""|*[!A-Za-z0-9._-]*) echo "unexpected release tag: $tag" >&2; exit 1;; esac
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -38,11 +42,16 @@ jobs:
             ! grep -Eq '"(decryption|encryption)": "(none|YOUR_)' /tmp/check.json
             ./xray run -test -config /tmp/check.json
           done
-      # Only reached when validation above passed; a failed check fails the
-      # job before this step, so the matrix records the real result.
+
+  record-compatibility:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions: {contents: write}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Update compatibility matrix
         env:
-          REL_TAG: ${{ steps.rel.outputs.tag }}
+          REL_TAG: ${{ needs.check.outputs.tag }}
         run: |
           set -euo pipefail
           tag="$REL_TAG"
@@ -51,16 +60,27 @@ jobs:
           grep -v -F "| $tag |" docs/compatibility.md > /tmp/compatibility.md || true
           echo "| $tag | passed | $today |" >> /tmp/compatibility.md
           mv /tmp/compatibility.md docs/compatibility.md
-          git config user.name github-actions; git config user.email actions@github.com
+          git config user.name github-actions
+          git config user.email actions@github.com
           git add docs/compatibility.md
           git diff --cached --quiet || { git commit -m "compat: Xray-core $tag"; git push; }
-      - name: Open issue on new upstream version
-        if: success()
+
+  open-issue:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions: {issues: write}
+    steps:
+      - name: Open issue for the checked upstream version
         env:
           GH_TOKEN: ${{ github.token }}
-          REL_TAG: ${{ steps.rel.outputs.tag }}
+          REL_TAG: ${{ needs.check.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           tag="$REL_TAG"
           case "$tag" in ""|*[!A-Za-z0-9._-]*) echo "unexpected release tag: $tag" >&2; exit 1;; esac
-          gh issue list --search "Xray-core $tag in:title" --json number -q length | grep -qx 0 &&
-          gh issue create --title "Xray-core $tag released" --body "Config compatibility checked by upstream workflow." || true
+          count=$(gh issue list --repo "$GH_REPO" --search "Xray-core $tag in:title" --json number -q length)
+          if [ "$count" -eq 0 ]; then
+            gh issue create --repo "$GH_REPO" --title "Xray-core $tag released" \
+              --body "Config compatibility checked by upstream workflow."
+          fi
