@@ -107,7 +107,7 @@ GitHub Actions 全自动，成功静默、失败通知：
 - `scripts/` WebDAV 服务、部署、回滚、清 store、配置与端到端测试
 - `systemd/` 单元文件
 - `caddy/` 反代 + no-store 片段
-- `docs/` 兼容矩阵、域名清单、调参说明
+- `docs/` 兼容矩阵、域名清单、调参说明；WARP 端点池/两跳合并见 `docs/warp-merge.md`（`scripts/warp-endpoints.py` + `config/client-warp.json`）
 - `windows/` v2rayN 自定义配置导入占位模板
 
 ## 域名轮换（被封时）
