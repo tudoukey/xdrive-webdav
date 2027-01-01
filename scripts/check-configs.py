@@ -8,6 +8,7 @@ values and every template is also passed to `xray run -test`.
 """
 
 import argparse
+import base64
 import json
 import re
 import subprocess
@@ -16,7 +17,12 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIGS = [ROOT / "config/client.json", ROOT / "config/server.json", ROOT / "windows/client.json"]
+CONFIGS = [
+    ROOT / "config/client.json",
+    ROOT / "config/client-warp.json",
+    ROOT / "config/server.json",
+    ROOT / "windows/client.json",
+]
 MULTIPLEX_KEYS = {
     "maxInnerConns",
     "xudpMaxInnerConns",
@@ -152,6 +158,11 @@ def main():
         "YOUR_UUID": "00000000-0000-4000-8000-000000000000",
         "YOUR_ENCRYPTION_FROM_XRAY_VLESSENC": encryption,
         "YOUR_DECRYPTION_FROM_XRAY_VLESSENC": decryption,
+        # Throwaway WireGuard values so client-warp.json can be xray-tested.
+        "YOUR_WARP_SECRET_KEY": base64.b64encode(bytes(range(32))).decode(),
+        "YOUR_WARP_PEER_PUBLIC_KEY": base64.b64encode(bytes(range(32, 64))).decode(),
+        "YOUR_WARP_LOCAL_ADDRESS": "172.16.0.2/32",
+        "YOUR_WARP_ENDPOINT": "127.0.0.1:2408",
     }
     with tempfile.TemporaryDirectory() as tmp:
         for path, text in texts.items():
