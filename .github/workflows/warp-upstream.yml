@@ -1,0 +1,106 @@
+name: warp-upstream
+
+# Fully automatic: daily pull of the upstream WARP endpoint pools
+# (CMToolbox/Warp.yaml admin/ips.json), strict validation, merge+dedupe
+# into docs/warp-endpoints.json (existing entries win, upstream additions
+# appended), then auto-commit only if the list actually changed.
+# Any validation failure fails the job before the commit step, so a bad
+# upstream publishes nothing. No secrets are used or needed; the only
+# write permission is contents, for the bot commit of the endpoint list.
+
+on:
+  schedule:
+    - cron: "23 2 * * *" # daily, UTC
+  workflow_dispatch:
+
+concurrency:
+  group: warp-upstream
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  update-endpoints:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # only to auto-commit docs/warp-endpoints.json
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch upstream WARP pools (timeout + retries)
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error \
+            --connect-timeout 10 --max-time 60 \
+            --retry 5 --retry-all-errors --retry-delay 5 \
+            --output /tmp/warp-ips.json \
+            https://raw.githubusercontent.com/CMToolbox/Warp.yaml/refs/heads/main/admin/ips.json
+          python3 -m json.tool /tmp/warp-ips.json > /dev/null
+          echo "upstream ips.json downloaded and is valid JSON"
+
+      - name: Self-test endpoint scripts (offline)
+        run: |
+          set -euo pipefail
+          python3 scripts/warp-endpoints.py --self-test
+          python3 scripts/merge-warp-endpoints.py --self-test
+
+      - name: Validate upstream, merge and dedupe endpoint list
+        run: |
+          set -euo pipefail
+          python3 scripts/merge-warp-endpoints.py \
+            --upstream /tmp/warp-ips.json \
+            --existing docs/warp-endpoints.json \
+            --out docs/warp-endpoints.json \
+            --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Validate merged list, template placeholders and routing rules
+        run: |
+          set -euo pipefail
+          python3 -m json.tool docs/warp-endpoints.json > /dev/null
+          python3 -m json.tool config/client-warp.json > /dev/null
+          python3 scripts/check-configs.py
+          for placeholder in YOUR_DOMAIN YOUR_UUID \
+              YOUR_ENCRYPTION_FROM_XRAY_VLESSENC \
+              YOUR_WEBDAV_USER YOUR_WEBDAV_PASS \
+              YOUR_WARP_SECRET_KEY YOUR_WARP_LOCAL_ADDRESS \
+              YOUR_WARP_PEER_PUBLIC_KEY YOUR_WARP_ENDPOINT; do
+            grep -Fq "$placeholder" config/client-warp.json || {
+              echo "missing placeholder $placeholder in config/client-warp.json" >&2
+              exit 1
+            }
+          done
+          # Rule declarations: fail-closed, catch-all stays manual.
+          grep -Fq "fail-closed" docs/warp-merge.md
+          grep -Eq "漏网.*默认手动" docs/warp-merge.md
+          grep -Eq "绝不直连" docs/warp-merge.md
+          # Templates and the published list must never gain a direct
+          # fallback: no MATCH,DIRECT and no DIRECT at all.
+          if grep -RInE "MATCH[[:space:]]*,[[:space:]]*DIRECT|DIRECT" \
+              config windows docs/warp-endpoints.json; then
+            echo "DIRECT fallback found in templates or endpoint list" >&2
+            exit 1
+          fi
+          echo "all validations passed"
+
+      - name: Auto-commit endpoint list if changed
+        run: |
+          set -euo pipefail
+          unexpected=$(git status --porcelain -- . ':(exclude)docs/warp-endpoints.json')
+          if [ -n "$unexpected" ]; then
+            echo "unexpected working-tree changes, refusing to publish:" >&2
+            echo "$unexpected" >&2
+            exit 1
+          fi
+          if [ -z "$(git status --porcelain -- docs/warp-endpoints.json)" ]; then
+            echo "endpoint list unchanged; nothing to commit"
+            echo "Endpoint list unchanged; no commit made." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/warp-endpoints.json
+          git commit -m "warp: auto-merge upstream endpoint pools (deduped)"
+          git push
+          echo "Endpoint list changed; auto-committed and pushed." >> "$GITHUB_STEP_SUMMARY"
