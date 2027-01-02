@@ -11,4 +11,4 @@ WebDAV end-to-end test before recording the main row.
 PROPFIND responses keep the lowercase `d:` DAV prefix so existing XDRIVE
 clients whose `namesRegex` only matches `<d:href>` continue to work; new
 templates accept both cases with `[Dd]`.
-| main | v26.12.31 | b1ed35bdafa1 | passed | 2027-01-01 |
+| main | v26.12.31 | b1ed35bdafa1 | passed | 2027-01-02 |
